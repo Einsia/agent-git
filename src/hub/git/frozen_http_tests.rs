@@ -465,11 +465,42 @@ mod frozen_publication_http {
         println!("{COMPLETE}");
     }
 
-    /// A destination read that a stalled Hub keeps from answering on every try ends the push as
-    /// the Hub not answering, a failure the folder's worker tries again by itself, whichever gives
-    /// up first: Git's low-speed limit (this fixture sets one) or the read's own deadline. Classed
-    /// any other way, an upload whose Hub was overloaded for a while is never tried again, and
-    /// nothing says so.
+    #[test]
+    fn publication_reads_the_last_ref_while_the_advertisement_keeps_arriving() {
+        if !isolated("publication_reads_the_last_ref_while_the_advertisement_keeps_arriving") {
+            return;
+        }
+        let home = IsolatedHome::new();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let (repo, _, url, identity) = source(&home, &base);
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            assert_request(&read_request(&mut stream).unwrap(), GIT_PATH, "fake-alice-access");
+            let mut response = advertisement();
+            response.body.truncate(response.body.len() - 4);
+            for index in 0..10_000 {
+                let line = format!("{FAKE_OID} refs/heads/sample-{index}\n");
+                write!(response.body, "{:04x}{line}", line.len() + 4).unwrap();
+            }
+            response.body.extend_from_slice(b"0000");
+            write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", response.content_type, response.body.len()).unwrap();
+            for part in response.body.chunks(64 * 1024) {
+                stream.write_all(part).unwrap();
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        });
+        let idle = Duration::from_millis(500);
+        let started = Instant::now();
+        let refs = FrozenPublication::read_advertised_refs(&repo, &url, &identity, idle).unwrap();
+        assert!(started.elapsed() > idle);
+        assert_eq!(refs.refs.len(), 10_001);
+        assert_eq!(refs.refs["refs/heads/sample-9999"], FAKE_OID);
+        server.join().unwrap();
+        println!("{COMPLETE}");
+    }
+
+    /// A stalled read must remain retryable even when Git has no low-speed limit configured.
     #[test]
     fn a_destination_read_that_times_out_is_one_the_folder_tries_again() {
         if !isolated("a_destination_read_that_times_out_is_one_the_folder_tries_again") {
@@ -482,11 +513,12 @@ mod frozen_publication_http {
             std::thread::sleep(wait);
             advertisement()
         });
-        let (repo, plan, url, identity) = source(&home, &hub.base);
+        let (repo, plan, url, identity) = prepared_source(&home, &hub.base);
         let publication = FrozenPublication::prepare(&repo, &plan, &url, &identity).unwrap();
         let error = publication.privacy_remote_refs().unwrap_err();
         let message = format!("{error:#}");
         assert!(message.contains("bounded retries"), "{message}");
+        assert!(message.contains("made no progress"), "{message}");
         use crate::commands::project::UploadFailure;
         let code = crate::commands::terminal_error_code(&error, crate::ExitCode::Failure);
         let class = UploadFailure::reported(Some(code.as_i32()), &message);
