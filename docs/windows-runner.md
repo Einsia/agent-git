@@ -13,7 +13,11 @@ The state directory must persist between invocations. Configure `PATH` for
 operator, `AWS_PROFILE`, `AWS_REGION`, and `WINDOWS_INSTANCE_ID`. The instance
 must carry `Role=agentgit-cli-windows`. No credential belongs in GitLab jobs.
 
-An observed pending job wakes the stopped instance. After EC2 returns to
+An observed pending job wakes the stopped instance. Before starting, the watcher
+checks that IMDS is enabled for EC2Launch. A disabled or unknown endpoint leaves
+the instance stopped and reports an error to the agent's stderr; the ECS fallback
+still applies. The watcher does not change metadata options or attach an IAM profile.
+After EC2 returns to
 running, the watcher reopens the runner it drained. The Windows runner service
 must start at boot. Fresh GitLab contact after boot admits the routing job
 via a job-specific Generic Package receipt. Without a receipt within five
@@ -27,7 +31,10 @@ Queue and boot time precede the GitLab execution timeout (90 minutes for the
 test and 65 minutes for packaging). Standby pickup also depends on ECS capacity.
 Use an API or web pipeline on main with `AGIT_CHECK_WINDOWS=1` to exercise both
 native jobs on the merged configuration. Record job IDs, runner IDs and UTC
-timestamps alongside the watcher's stop/start log; EC2 running is not job pickup.
+timestamps alongside the watcher's stop/start log. Measure readiness from the
+start request to the first post-start GitLab contact observed by the watcher,
+and pickup from the same request to the first native job's `started_at`.
+EC2 running is not job pickup.
 
 On mini, inspect `launchctl print gui/$(id -u)/com.agentgit.cli-windows-watch`
 and the agent's stdout/stderr. To roll back, unload the launch agent, start the

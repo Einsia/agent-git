@@ -13,6 +13,7 @@ class RunnerDispatch(unittest.TestCase):
     def setUp(self):
         self.now = 1000
         self.power = "running"
+        self.endpoint = "enabled"
         self.runner = {"paused": False, "status": "online"}
         self.admitted = []
         self.pending = []
@@ -39,6 +40,7 @@ class RunnerDispatch(unittest.TestCase):
     def ec2(self, action):
         if action == "describe-instances":
             instance = {"State": {"Name": self.power}, "Tags": [{"Key": "Role", "Value": queue}]}
+            instance["MetadataOptions"] = {"HttpEndpoint": self.endpoint}
             return {"Reservations": [{"Instances": [instance]}]}
         self.power = {"stop-instances": "stopped", "start-instances": "running"}[action]
 
@@ -61,12 +63,24 @@ class RunnerDispatch(unittest.TestCase):
         self.assertFalse(self.runner["paused"])
         self.assertFalse(self.admitted)
 
+    def test_disabled_imds_reports_why_queued_work_cannot_wake_the_runner(self):
+        self.power = "stopped"
+        self.endpoint = "disabled"
+        self.pending.append({"name": "windows:route", "id": 11})
+        with self.assertRaisesRegex(RuntimeError, "IMDS HttpEndpoint=disabled"):
+            self.tick()
+        self.assertEqual(self.power, "stopped")
+
     def test_only_fresh_runner_contact_admits_each_route_once(self):
         self.pending.append({"name": "windows:route", "id": 12})
-        self.runner["contacted_at"] = "1970-01-01T00:00:01+00:00"
+        self.state["boot_since"] = self.now
+        self.runner["contacted_at"] = "1970-01-01T00:16:39+00:00"
         self.tick()
         self.assertFalse(self.admitted)
+        self.assertNotIn("boot_contact", self.state)
         self.runner["contacted_at"] = "1970-01-01T00:17:10+00:00"
         self.tick()
+        self.runner["contacted_at"] = "1970-01-01T00:17:40+00:00"
         self.tick()
+        self.assertEqual(self.state["boot_contact"], "1970-01-01T00:17:10+00:00")
         self.assertEqual(self.admitted, ["12"])
