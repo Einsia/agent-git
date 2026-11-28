@@ -941,6 +941,10 @@ fn prepare_target(
             None
         }
     };
+    let target_branch = destination.and_then(|target| match target.base.as_deref() {
+        Some("@") | None => None,
+        Some(branch) => Some(branch.to_owned()),
+    });
     let onto_commit = if accepted.is_some() {
         args.onto.clone()
     } else if let Some(onto) = &args.onto {
@@ -1004,14 +1008,35 @@ fn prepare_target(
             ));
             return Ok(TargetSelection::Refused(ExitCode::Ref));
         }
-        match crate::domain::refs::resolve(&repo, &spec) {
-            Ok(resolved) => Some(resolved.sha),
-            Err(error) if error.is::<crate::domain::refs::Ambiguous>() => {
-                return Err(error.context(format!("cannot select --onto `{onto}`")));
-            }
-            Err(error) => {
-                ui::error(&format!("--onto `{onto}` failed to resolve: {error:#}"));
-                return Ok(TargetSelection::Refused(ExitCode::Ref));
+        let resolution = crate::domain::refs::resolve(&repo, &spec);
+        if spec.tail == Tail::None
+            && let Base::Name(name) = &spec.base
+            && let public = crate::domain::meta::sha_from_id(name).unwrap_or(name)
+            && public.len() == crate::domain::meta::ID_HEX_LEN
+            && public.bytes().all(|byte| byte.is_ascii_hexdigit())
+            && (resolution
+                .as_ref()
+                .is_ok_and(|resolved| resolved.sha == public)
+                || resolution
+                    .as_ref()
+                    .is_err_and(|error| error.is::<crate::domain::refs::NotFound>()))
+            && let Some(branch) = target_branch.as_ref().or(args.branch.as_ref())
+            && let Some(local) =
+                crate::domain::privacy_git::Projections::open(&repo).source(branch, public)
+            && repo.has_ref(&format!("refs/heads/{branch}"))
+            && existing_onto_is_lineage(&repo, branch, &local)?
+        {
+            Some(local)
+        } else {
+            match resolution {
+                Ok(resolved) => Some(resolved.sha),
+                Err(error) if error.is::<crate::domain::refs::Ambiguous>() => {
+                    return Err(error.context(format!("cannot select --onto `{onto}`")));
+                }
+                Err(error) => {
+                    ui::error(&format!("--onto `{onto}` failed to resolve: {error:#}"));
+                    return Ok(TargetSelection::Refused(ExitCode::Ref));
+                }
             }
         }
     } else {
@@ -1026,10 +1051,6 @@ fn prepare_target(
         .as_deref()
         .and_then(|branch| crate::domain::meta::read_at_ref(&repo, &format!("refs/heads/{branch}")))
         .is_some_and(|meta| meta.is_session_line());
-    let target_branch = destination.and_then(|target| match target.base.as_deref() {
-        Some("@") | None => None,
-        Some(branch) => Some(branch.to_owned()),
-    });
     let branch = match target_branch.as_ref().or(args.branch.as_ref()) {
         Some(branch) if branch == "main" => {
             let suggested = format!("{}-{}", agent, link::short(&lk.session_id));

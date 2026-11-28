@@ -77,7 +77,7 @@ def compare(original, exported, settled):
     return count, digest.hexdigest()
 
 
-def verify_publication(source, home, slug, branch, claim):
+def verify_publication(source, home, slug, branch, claim, include=lambda record: True):
     hub = 'https://dev.agent-git.com'
     credentials, = [value for path in (home / 'credentials').glob('*.json')
                     if (value := json.loads(path.read_bytes()))['hub'].rstrip('/') == hub]
@@ -94,7 +94,7 @@ def verify_publication(source, home, slug, branch, claim):
     digest = hashlib.sha256()
     with source.open('rb') as stream:
         expected = (record for record in map(json.loads, stream) if record['type'] != 'session_meta'
-                    and record['payload']['type'] != 'task_started')
+                    and record['payload']['type'] != 'task_started' and include(record))
         while True:
             page = get(f'/{claim}?ref={commit}&detail=records&from={cursor}')
             if page['commit'] != commit or page['from'] != cursor or not page['records']:
@@ -112,6 +112,7 @@ def verify_publication(source, home, slug, branch, claim):
                     raise ValueError('Publication omitted the end of the transcript')
                 break
     print(f'Hub {commit}: {pages} pages, {cursor} ordered records, SHA-256 {digest.hexdigest()}', flush=True)
+    return commit
 
 
 def append_turns(source, start, count):

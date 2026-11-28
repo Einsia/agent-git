@@ -9,6 +9,29 @@ pub(super) fn import(
     store: &Store,
     repo: &Repo,
     branch: &str,
+    link: Link,
+    owner: &str,
+    opts: &SettleOpts,
+) -> CmdResult {
+    match import_once(store, repo, branch, link.clone(), owner, opts) {
+        Err(error)
+            if matches!(
+                error.downcast_ref(),
+                Some(native_snapshot::Unavailable::Changed)
+            ) =>
+        {
+            import_once(store, repo, branch, link, owner, opts).context(
+                "Codex import retried after the rollout changed; retry once the writer is idle",
+            )
+        }
+        result => result,
+    }
+}
+
+fn import_once(
+    store: &Store,
+    repo: &Repo,
+    branch: &str,
     mut link: Link,
     owner: &str,
     opts: &SettleOpts,
@@ -41,7 +64,7 @@ pub(super) fn import(
                 && log.ends_with(&view),
             "large Codex checkpoint does not match the saved turn"
         );
-    } else {
+    } else if log.is_empty() {
         ensure!(
             snapshot.turn.is_none()
                 && log.is_empty()
@@ -50,6 +73,11 @@ pub(super) fn import(
                     .git(&["ls-tree", &tip, "--", meta::EVENTS_DIR])?
                     .is_empty(),
             "large Codex import cannot replace existing session evidence"
+        );
+    } else {
+        ensure!(
+            snapshot.turn.is_some_and(|turn| turn > 0) && log.ends_with(&view),
+            "invalid published Codex history"
         );
     }
     ensure!(
@@ -61,7 +89,8 @@ pub(super) fn import(
     let (author, email) = commit_author(repo, owner)?;
     snapshot.committer_account = credentials::current_account()?;
     snapshot.kind = Kind::Turn;
-    if saved.is_none() {
+    let archived_instances = snapshot.runtime_instances.clone();
+    if log.is_empty() {
         snapshot.runtime_instances = vec![link.session_id.clone()];
         snapshot.capture = opts.capture.then(|| meta::CaptureOrigin {
             runtime: "codex".into(),
@@ -69,7 +98,10 @@ pub(super) fn import(
         });
         snapshot.title =
             crate::adapter::native_title::native_title("codex", &link.session_id, "", None);
+    } else if !snapshot.runtime_instances.contains(&link.session_id) {
+        snapshot.runtime_instances.push(link.session_id.clone());
     }
+    let mut projected_prefix = false;
     let mut parent = tip.clone();
     let mut turn_parent = tip.clone();
     let mut message = String::new();
@@ -86,7 +118,8 @@ pub(super) fn import(
     let mut checkpoint = None;
     let mut turns = snapshot.turn.unwrap_or(0);
     let mut count = log.len();
-    let previous_ids: std::collections::HashSet<_> = log.into_iter().collect();
+    let previous_ids: std::collections::HashSet<_> = log.iter().collect();
+    let mut prefix = if saved.is_none() { log.as_slice() } else { &[] };
     let mut candidates = std::collections::HashMap::new();
     visit(&source_link, |line| {
         let start = end;
@@ -132,6 +165,70 @@ pub(super) fn import(
                 "unexpected additional Codex header"
             );
         }
+        if let Some((expected, rest)) = prefix.split_first() {
+            let matches = |line: &str| {
+                storage::canonical_event_id(&transcript::wrap_lines(
+                    line,
+                    "codex",
+                    &snapshot.session,
+                )) == *expected
+            };
+            if !matches(text) {
+                let protected = service::transform(Some(repo.root()), text, Mode::ProtectJsonl);
+                ensure!(
+                    service::passed(&protected) && protected.omitted == 0,
+                    "cannot verify projected Codex evidence"
+                );
+                if !matches(&protected.content) {
+                    if start == 0 {
+                        match related_header(
+                            repo,
+                            &tip,
+                            expected,
+                            &snapshot.session,
+                            &protected.content,
+                        )? {
+                            Some(true) => (),
+                            Some(false) => {
+                                anyhow::bail!("Codex source differs from published header")
+                            }
+                            None => {
+                                ensure!(
+                                    [
+                                        "/payload/id",
+                                        "/payload/forked_from_id",
+                                        "/payload/history_base/thread_id"
+                                    ]
+                                    .iter()
+                                    .filter_map(|path| record.pointer(path)?.as_str())
+                                    .any(|id| archived_instances.iter().any(|old| old == id)),
+                                    "Codex source does not identify the projected archive"
+                                );
+                                projected_prefix = true;
+                                return Ok(());
+                            }
+                        }
+                    } else {
+                        ensure!(
+                            projected_prefix,
+                            "Codex source differs from published history at byte {start}"
+                        );
+                        let content = serde_json::from_str(&protected.content)?;
+                        let Some(published) =
+                            crate::domain::publication_records::published("codex", &content)
+                        else {
+                            return Ok(());
+                        };
+                        ensure!(
+                            matches(&serde_json::to_string(&published)?),
+                            "Codex source differs from published history at byte {start}"
+                        );
+                    }
+                }
+            }
+            prefix = rest;
+            return Ok(());
+        }
         turn_bytes.push_str(text);
         if record["type"] != "event_msg"
             || !matches!(
@@ -152,111 +249,123 @@ pub(super) fn import(
         );
         let open = crate::adapter::get("codex")?.open_tool_calls(&turn_bytes);
         let chunks = completed_turn_chunks(&turn_bytes, &ir, &open, turns != 0, None);
-        let prompts = ir
-            .events
-            .iter()
-            .filter(|event| event.kind == EventKind::UserPrompt)
-            .count();
+        let chunks = one_commit_per_turn(chunks.iter().collect());
         ensure!(
-            chunks.len() == 1
-                && chunks[0].end_byte == turn_bytes.len()
-                && (prompts == 1 || (turns != 0 && prompts == 0)),
+            chunks
+                .last()
+                .is_some_and(|chunk| chunk.end_byte == turn_bytes.len()),
             "large Codex import cannot prove a complete user turn at byte {end}"
         );
-        let chunk = &chunks[0];
-        ensure!(
-            saved.is_none() || checkpoint.is_some() || prompts == 1,
-            "cannot rewrite a previously saved turn without a new user prompt"
-        );
-        if prompts == 1 {
-            turn_parent = parent.clone();
-            let prompt =
-                service::protect_for_commit(Some(repo.root()), &chunk.prompt, Mode::ProtectText)?;
-            turns = turns.checked_add(1).context("turn count overflow")?;
-            let subject = crate::domain::turn::gist_of(&prompt);
-            let subject = if subject.is_empty() {
-                format!("agit: turn #{turns}")
-            } else {
-                subject
-            };
-            message = service::protect_for_commit(Some(repo.root()), &subject, Mode::ProtectText)?;
-        }
-        let protected = service::transform(Some(repo.root()), &turn_bytes, Mode::ProtectJsonl);
-        ensure!(
-            service::passed(&protected) && protected.omitted == 0,
-            "privacy projection did not preserve the whole execution"
-        );
+        let mut offset = 0;
+        let mut index = 0;
         let compact_lines = ir
             .events
             .iter()
             .filter(|event| event.kind.is_compact())
             .filter_map(|event| event.line)
             .collect::<std::collections::HashSet<_>>();
-        ensure!(
-            turn_bytes.lines().count() == protected.content.lines().count(),
-            "privacy projection changed record boundaries"
-        );
-        let mut files = BTreeMap::new();
-        for (index, line) in protected.content.lines().enumerate() {
-            if compact_lines.contains(&index) {
-                view_start = sequence.len();
+        for chunk in chunks {
+            let region = &turn_bytes[offset..chunk.end_byte];
+            offset = chunk.end_byte;
+            if chunk.user_turn != Some(0) {
+                turn_parent = parent.clone();
+                let prompt = service::protect_for_commit(
+                    Some(repo.root()),
+                    &chunk.prompt,
+                    Mode::ProtectText,
+                )?;
+                turns = turns.checked_add(1).context("turn count overflow")?;
+                let subject = crate::domain::turn::gist_of(&prompt);
+                let subject = if subject.is_empty() {
+                    format!("agit: turn #{turns}")
+                } else {
+                    subject
+                };
+                message =
+                    service::protect_for_commit(Some(repo.root()), &subject, Mode::ProtectText)?;
+            } else if message.is_empty() {
+                message = format!("agit: continue turn #{turns}");
             }
-            let wrapped = transcript::wrap_lines(line, "codex", &snapshot.session);
+            let protected = service::transform(Some(repo.root()), region, Mode::ProtectJsonl);
             ensure!(
-                wrapped.len() <= storage::MAX_EVENT_BYTES && count < storage::MAX_SEQUENCE_EVENTS,
-                "event or sequence exceeds v1 storage limits"
+                service::passed(&protected) && protected.omitted == 0,
+                "privacy projection did not preserve the whole execution"
             );
-            let id = storage::event_id(&wrapped)?;
-            let digest = Sha256::digest(wrapped.as_bytes());
-            match candidates.entry(id.clone()) {
-                std::collections::hash_map::Entry::Occupied(previous) => {
-                    ensure!(*previous.get() == digest, "event identity collision")
+            ensure!(
+                region.lines().count() == protected.content.lines().count(),
+                "privacy projection changed record boundaries"
+            );
+            let mut files = BTreeMap::new();
+            for line in protected.content.lines() {
+                if compact_lines.contains(&index) {
+                    view_start = sequence.len();
                 }
-                std::collections::hash_map::Entry::Vacant(slot) => {
-                    slot.insert(digest);
-                    let path = meta::event_path(&id)?;
-                    if previous_ids.contains(&id) {
-                        repo.git_cat_file_batch(vec![format!("{tip}:{path}")], storage::MAX_EVENT_BYTES, |_, kind, body| {
+                index += 1;
+                let wrapped = transcript::wrap_lines(line, "codex", &snapshot.session);
+                ensure!(
+                    wrapped.len() <= storage::MAX_EVENT_BYTES
+                        && count < storage::MAX_SEQUENCE_EVENTS,
+                    "event or sequence exceeds v1 storage limits"
+                );
+                let id = storage::event_id(&wrapped)?;
+                let digest = Sha256::digest(wrapped.as_bytes());
+                match candidates.entry(id.clone()) {
+                    std::collections::hash_map::Entry::Occupied(previous) => {
+                        ensure!(*previous.get() == digest, "event identity collision")
+                    }
+                    std::collections::hash_map::Entry::Vacant(slot) => {
+                        slot.insert(digest);
+                        let path = meta::event_path(&id)?;
+                        if previous_ids.contains(&id) {
+                            repo.git_cat_file_batch(vec![format!("{tip}:{path}")], storage::MAX_EVENT_BYTES, |_, kind, body| {
                             ensure!(kind == "blob" && matches!(body, crate::domain::repo::ObjectBody::Read(bytes) if bytes == wrapped.as_bytes()), "event identity collision");
                             Ok(())
                         })?;
-                    } else {
-                        files.insert(path, Some(wrapped.into_bytes()));
+                        } else {
+                            files.insert(path, Some(wrapped.into_bytes()));
+                        }
                     }
                 }
+                count += 1;
+                sequence.push_str(&id);
+                sequence.push('\n');
             }
-            count += 1;
-            sequence.push_str(&id);
-            sequence.push('\n');
+            snapshot.turn = Some(turns);
+            snapshot.baseline_bytes = Some(end - (turn_bytes.len() - offset) as u64);
+            files.insert(meta::LOG_FILE.into(), Some(sequence.as_bytes().to_vec()));
+            files.insert(
+                meta::VIEW_FILE.into(),
+                Some(sequence.as_bytes()[view_start..].to_vec()),
+            );
+            files.insert(
+                meta::FILE.into(),
+                Some(meta::to_text(&snapshot)?.into_bytes()),
+            );
+            let tree = super::super::plumbing::tree_apply_owned(
+                repo,
+                &parent,
+                files.into_iter().collect(),
+            )?;
+            parent = super::super::plumbing::commit_tree_authored(
+                repo,
+                &tree,
+                &[&turn_parent],
+                &message,
+                (&author, &email),
+                chunk.ended_at,
+            )?;
         }
-        snapshot.turn = Some(turns);
-        snapshot.baseline_bytes = Some(end);
-        files.insert(meta::LOG_FILE.into(), Some(sequence.as_bytes().to_vec()));
-        files.insert(
-            meta::VIEW_FILE.into(),
-            Some(sequence.as_bytes()[view_start..].to_vec()),
-        );
-        files.insert(
-            meta::FILE.into(),
-            Some(meta::to_text(&snapshot)?.into_bytes()),
-        );
-        let tree =
-            super::super::plumbing::tree_apply_owned(repo, &parent, files.into_iter().collect())?;
-        parent = super::super::plumbing::commit_tree_authored(
-            repo,
-            &tree,
-            &[&turn_parent],
-            &message,
-            (&author, &email),
-            chunk.ended_at,
-        )?;
         checkpoint = Some((end, source_hash.clone()));
         turn_bytes.clear();
         Ok(())
     })?;
-    if let Some(saved) = saved {
+    ensure!(
+        prefix.is_empty(),
+        "Codex source is shorter than the published history"
+    );
+    if !log.is_empty() {
         ensure!(
-            end >= saved.bytes,
+            saved.is_none_or(|saved| end >= saved.bytes),
             "large Codex rollout is shorter than its saved checkpoint"
         );
         if checkpoint.is_none() {
@@ -279,6 +388,41 @@ pub(super) fn import(
         "settled {turns} turns ({count} records) on {branch}"
     ));
     Ok(ExitCode::Ok)
+}
+
+fn related_header(
+    repo: &Repo,
+    tip: &str,
+    id: &str,
+    session: &str,
+    incoming: &str,
+) -> crate::Result<Option<bool>> {
+    let ids = [id];
+    let sizes = storage::local_event_sizes(repo.root(), tip, &ids)?;
+    let mut matches = Some(false);
+    storage::for_each_local_event(repo.root(), tip, &ids, &sizes, |_, line| {
+        let envelope = storage::parse_authenticated_envelope(line)?;
+        let mut record: serde_json::Value = serde_json::from_str(incoming)?;
+        ensure!(
+            envelope.session_id == session && envelope.source == "codex",
+            "invalid Codex prefix envelope"
+        );
+        if envelope.content["type"] != "session_meta" {
+            matches = None;
+        } else if let Some(parent) = envelope
+            .content
+            .pointer("/payload/id")
+            .and_then(|id| id.as_str())
+        {
+            let declared = ["/payload/forked_from_id", "/payload/history_base/thread_id"]
+                .iter()
+                .any(|path| record.pointer(path).and_then(|id| id.as_str()) == Some(parent));
+            record["payload"]["id"] = serde_json::Value::String(parent.to_owned());
+            matches = Some(declared || record == envelope.content);
+        }
+        Ok(())
+    })?;
+    Ok(matches)
 }
 
 fn visit(link: &Link, emit: impl FnMut(&[u8]) -> crate::Result<()>) -> crate::Result<()> {
