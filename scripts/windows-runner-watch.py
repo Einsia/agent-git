@@ -76,16 +76,25 @@ def reconcile(state, save):
     if pending or busy or power != "running":
         state["idle_since"] = now
     if pending and power == "stopped" and (not runner["paused"] or state.get("draining")):
+        endpoint = instance.get("MetadataOptions", {}).get("HttpEndpoint", "unknown")
+        if endpoint != "enabled":
+            raise RuntimeError(f"Cannot start CLI Windows runner: IMDS HttpEndpoint={endpoint}")
+        requested = datetime.fromtimestamp(time.time(), timezone.utc)
         ec2("start-instances")
-        state["boot_since"] = now
-        log(f"start requested for jobs {sorted(pending)}")
+        state["boot_since"] = requested.timestamp()
+        state.pop("boot_contact", None)
+        log(f"start requested at {requested.isoformat()} for jobs {sorted(pending)}")
     if pending or busy:
+        contact = datetime.fromisoformat(runner["contacted_at"]) if runner.get("contacted_at") else None
+        if power == "running" and contact and not state.get("boot_contact"):
+            if state.get("boot_since") and contact.timestamp() >= state["boot_since"]:
+                state["boot_contact"] = contact.isoformat()
+                log(f"runner 24 contacted GitLab at {state['boot_contact']} after start")
         if state.get("draining") and power == "running":
             gitlab("runners/24", paused=False)
             state.pop("draining")
             log("AWS accepting jobs")
-        if power == "running" and not runner["paused"] and runner["status"] == "online" and runner.get("contacted_at"):
-            contact = datetime.fromisoformat(runner["contacted_at"])
+        if power == "running" and not runner["paused"] and runner["status"] == "online" and contact:
             if contact.timestamp() >= max(now - 90, state.get("boot_since", 0)):
                 for job in jobs:
                     key = str(job["id"])
