@@ -138,7 +138,7 @@ impl FrozenPublication {
         Self::read_advertised_refs(repo, canonical_url, identity, super::PROBE_TIMEOUT).ok()
     }
 
-    /// [`Self::advertised_refs_for`], waiting up to `timeout`, with why the list was not read.
+    /// Read the complete advertisement while its HTTP transfer makes progress.
     pub fn read_advertised_refs(
         repo: &Repo,
         canonical_url: &str,
@@ -160,7 +160,7 @@ impl FrozenPublication {
         .map_err(setup)?;
         let args = super::remote_ref_args(&url, true);
         let output =
-            super::ref_read::capture_within(directory.path(), &args, Some(&transport), timeout)
+            super::ref_read::publication_refs(directory.path(), &url, &transport, &args, timeout)
                 .map_err(|failure| AdvertisementUnread::from_read(failure, timeout))?;
         super::parse_remote_refs(&output)
             .ok_or_else(|| AdvertisementUnread::refused("its answer was not a branch list"))
@@ -422,11 +422,14 @@ impl FrozenPublication {
 
     /// Advertisement and publication share the prepared endpoint, account and configuration.
     pub fn advertised_refs(&self) -> Option<RemoteRefs> {
-        let output = super::capture_transport(
+        let output = super::ref_read::publication_refs(
             self.directory.path(),
+            &self.url,
+            &self.transport,
             &super::remote_ref_args(&self.url, true),
-            Some(&self.transport),
-        )?;
+            super::PROBE_TIMEOUT,
+        )
+        .ok()?;
         super::parse_remote_refs(&output)
     }
 
@@ -1034,10 +1037,12 @@ impl FrozenPublication {
                     "publication account changed during destination-ref retry"
                 );
             }
-            match super::ref_read::capture(
+            match super::ref_read::publication_refs(
                 self.directory.path(),
+                &self.url,
+                &self.transport,
                 &["ls-remote", "--refs", "--", &self.url],
-                Some(&self.transport),
+                super::PROBE_TIMEOUT,
             ) {
                 Ok(output) => {
                     return crate::hub::privacy::publication::parse_refs(&output)

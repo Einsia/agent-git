@@ -1,6 +1,9 @@
 //! Read-only probes retain a classified failure without exposing native diagnostic secrets.
 
 use super::*;
+use std::io::{BufRead, BufReader};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 #[derive(Debug, thiserror::Error)]
 #[error("{message}")]
@@ -74,6 +77,27 @@ pub(super) fn capture_within(
     transport: Option<&TransportIdentity>,
     timeout: std::time::Duration,
 ) -> std::result::Result<String, Failure> {
+    capture_limited(dir, args, transport, timeout, false)
+}
+
+pub(super) fn publication_refs(
+    dir: &Path,
+    url: &str,
+    transport: &TransportIdentity,
+    args: &[&str],
+    idle: std::time::Duration,
+) -> std::result::Result<String, Failure> {
+    let http = url.starts_with("https://") || url.starts_with("http://");
+    capture_limited(dir, args, Some(transport), idle, http)
+}
+
+fn capture_limited(
+    dir: &Path,
+    args: &[&str],
+    transport: Option<&TransportIdentity>,
+    timeout: std::time::Duration,
+    http_idle: bool,
+) -> std::result::Result<String, Failure> {
     let once = || -> std::result::Result<(bool, String, String), Failure> {
         let mut cmd = match transport {
             Some(transport) => transport.command(Some(dir)),
@@ -97,6 +121,13 @@ pub(super) fn capture_within(
                 cmd.env(key, value);
             }
         }
+        if http_idle {
+            cmd.env("GIT_TRACE_CURL", "1")
+                .env("GIT_TRACE_BARE", "1")
+                .env("GIT_TRACE_REDACT", "1")
+                .env_remove("GIT_TRACE_CURL_NO_DATA")
+                .env_remove("GIT_CURL_VERBOSE");
+        }
         let mut child = cmd
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -108,10 +139,20 @@ pub(super) fn capture_within(
             let _ = child.wait();
             return Err(Failure::new("cannot capture Git transport output", false));
         };
-        let stdout = drain(stdout);
-        let stderr = drain(stderr);
-        let deadline = std::time::Instant::now() + timeout;
+        let progress = Arc::new(AtomicBool::new(false));
+        let (stdout, stderr) = if http_idle {
+            (
+                drain(ProgressReader(stdout, progress.clone())),
+                drain_http(stderr, progress.clone()),
+            )
+        } else {
+            (drain(stdout), drain(stderr))
+        };
+        let mut deadline = std::time::Instant::now() + timeout;
         let status = loop {
+            if progress.swap(false, Ordering::Relaxed) {
+                deadline = std::time::Instant::now() + timeout;
+            }
             match child.try_wait() {
                 Ok(Some(status)) => break status,
                 Ok(None) if std::time::Instant::now() < deadline => {
@@ -120,6 +161,15 @@ pub(super) fn capture_within(
                 Ok(None) => {
                     let _ = child.kill();
                     let _ = child.wait();
+                    if http_idle {
+                        return Err(Failure::new(
+                            format!(
+                                "the Git destination read made no progress for {} s",
+                                timeout.as_secs_f64()
+                            ),
+                            true,
+                        ));
+                    }
                     return Err(Failure::timed_out("Git destination read timed out"));
                 }
                 Err(_) => {
@@ -167,4 +217,43 @@ pub(super) fn capture_within(
         }
     }
     Err(Failure::diagnostic(&stderr))
+}
+
+struct ProgressReader<R>(R, Arc<AtomicBool>);
+
+impl<R: Read> Read for ProgressReader<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let bytes = self.0.read(buf)?;
+        if bytes > 0 {
+            self.1.store(true, Ordering::Relaxed);
+        }
+        Ok(bytes)
+    }
+}
+
+/// Git can buffer the entire HTTP advertisement before emitting any refs on stdout.
+/// Consume its receive events privately. Trace payloads must never enter diagnostic classification.
+fn drain_http(
+    pipe: impl Read + Send + 'static,
+    progress: Arc<AtomicBool>,
+) -> std::sync::mpsc::Receiver<Vec<u8>> {
+    let (send, receive) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut pipe = BufReader::new(pipe);
+        let mut line = Vec::new();
+        let mut diagnostics = Vec::new();
+        while let Ok(1..) = pipe.read_until(b'\n', &mut line) {
+            if line.starts_with(b"<= Recv data,") || line.starts_with(b"<= Recv header,") {
+                progress.store(true, Ordering::Relaxed);
+            } else if ![b"<= ".as_slice(), b"=> ", b"== Info:"]
+                .iter()
+                .any(|prefix| line.starts_with(prefix))
+            {
+                diagnostics.extend_from_slice(&line);
+            }
+            line.clear();
+        }
+        let _ = send.send(diagnostics);
+    });
+    receive
 }

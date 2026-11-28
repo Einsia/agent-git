@@ -1310,10 +1310,7 @@ fn parse_remote_refs(out: &str) -> Option<RemoteRefs> {
 /// The direction of a timeout is safe: a failed probe → `Destination::Unknown` → **a full scan**.
 const PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
-/// How long a publication waits for the destination's branch list. Longer than a scan probe's:
-/// a publication needs the whole list of a repository that holds one branch per session, over
-/// whatever link the person has, and giving up early only fails the upload, where a scan probe
-/// that gives up falls back safely.
+/// How long the HTTP branch-list transfer can stall during publication.
 pub const PUBLICATION_REF_READ: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// Run a git command that needs authentication and **take its stdout**. Any failure is `None`.
