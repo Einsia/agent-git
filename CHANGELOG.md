@@ -8,6 +8,13 @@ its [GitHub Release](https://github.com/Einsia/agent-git/releases), and the
 
 ## [Unreleased]
 
+## [0.2.65] - 2026-11-28
+
+### Fixed
+
+- Large forked Codex sessions can now be imported even when a turn contains several user messages.
+  After a fresh clone, `agit import --onto` verifies the published history before appending new turns.
+
 ## [0.2.64] - 2026-11-28
 
 ### Fixed
