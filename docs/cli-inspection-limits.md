@@ -61,11 +61,18 @@ For a saved v1 turn, its tip, runtime instance, source byte boundary and prefix 
 must agree with the local checkpoint. The importer inherits the existing event objects
 and LOG/VIEW IDs, then protects and records only completed new executions. Reading the
 old source still costs I/O to verify the digest; it does not require a second full LOG.
-A shorter or rewritten prefix cannot advance the ref. The first appended execution must
-introduce a user prompt: an already published turn is not amended. Pull is fast-forward
-only; a divergent history still requires explicit reconciliation. A different tip or a
-missing checkpoint on a populated line is not proof of continuity. This is not an
-unbounded archive merge or full-session restore.
+A shorter or rewritten history cannot advance the ref. Without a local checkpoint the
+importer compares the ordered source records against the published LOG. A fork may name
+the archived parent in its header, or carry the same header with a changed runtime ID;
+neither exception skips the body comparison or replaces the archived header. A fresh
+clone of a plain publication has no native header. In that case the source must name
+a runtime instance of the archive, directly or as its parent, and the importer compares
+the records the publication keeps in order. Records omitted by publication are not
+restored into the old commits. A new
+completion without a prompt can continue the last turn without amending the published
+commit. Within an execution, the ordinary Codex parser and turn splitter determine which
+messages start turns. On a detected concurrent file change the scan restarts once, before
+advancing the ref. A persistently changing writer may still need to pause for import.
 
 On Hub versions with paged transcript support, receive and ordered record pages do not
 require a complete inline rendering. Clients must follow the cursor at one immutable
@@ -83,6 +90,12 @@ On macOS and Linux the benchmark also samples the importing process and its desc
 `ps`. The sampled sum includes shared resident pages in each process that maps them and can miss
 peaks between samples. It excludes the generator and the subsequent export and comparison.
 
+`benchmarks/codex_fork_import.py` publishes a parent, grows its history and forks it at a
+byte and ordinal boundary. It compares the inherited records and child suffix after both
+an explicit `--onto` append in a fresh clone and an independent import, including paged
+Hub readback. It appends a complete child execution while the parent is being scanned
+and checks the checkpoint against the resulting native byte stream.
+
 ## Where growth still stops
 
 For an independent historical Codex import, the three reported sizes measure the same
@@ -92,7 +105,7 @@ describe three Hub quotas. The ordinary read-only snapshot allows 64 MiB; captur
 `min(512 MiB, 1024 MiB - retained carrier bytes)`. For example, retaining 601 MiB leaves
 423 MiB for reconstruction, even on a host with abundant free memory. The eligible import
 falls back to streaming when byte admission fails. Live settlement, encrypted evidence,
-and a populated branch without a verified checkpoint are not interchangeable with this path.
+and a populated branch without a verifiable source prefix are not interchangeable with this path.
 
 | Resource | Source and unit | What happens as the session grows |
 | --- | --- | --- |
