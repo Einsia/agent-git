@@ -8,6 +8,13 @@ its [GitHub Release](https://github.com/Einsia/agent-git/releases), and the
 
 ## [Unreleased]
 
+## [0.2.66] - 2026-11-29
+
+### Fixed
+
+- `agit push` can finish reading a large list of remote refs over a slow HTTP(S) connection.
+  The read times out if data stops arriving.
+
 ## [0.2.65] - 2026-11-28
 
 ### Fixed
