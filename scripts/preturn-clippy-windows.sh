@@ -7,7 +7,7 @@
 # that code, so a stand-in writes the files those tools would have written.
 set -euo pipefail
 
-target=x86_64-pc-windows-msvc
+target="${AGIT_ARTIFACT_TARGET:-x86_64-pc-windows-msvc}"
 # rust:test:windows's flags for this target; target features are cfgs, so they can change what is linted.
 export CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS=-Ctarget-feature=+crt-static
 rustup target add "$target"
