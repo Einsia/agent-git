@@ -61,6 +61,18 @@ pub(crate) fn path_id(path: &Path) -> Option<&str> {
     (transcript_path(id)?.as_path() == path).then_some(id)
 }
 
+#[cfg(feature = "cli")]
+pub(crate) fn hook_transcript(id: &str, reported: &Path, stop: bool) -> Option<PathBuf> {
+    let filtered = transcript_path(id)?;
+    if reported != filtered && reported != filtered.with_file_name("transcript_full.jsonl") {
+        return None;
+    }
+    if stop && !(checked_file(reported) && checked_file(&filtered)) {
+        return None;
+    }
+    Some(filtered)
+}
+
 fn index() -> Result<Option<Connection>> {
     let path = home()?.join("conversation_summaries.db");
     if !path.try_exists()? {
