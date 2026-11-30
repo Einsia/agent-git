@@ -9,20 +9,53 @@ import { spawn } from "node:child_process";
 
 const AGIT = "__AGIT_EXE__";
 
-export default async ({ directory }) => ({
+function settle(session, directory) {
+  if (typeof session !== "string" || !session || typeof directory !== "string" || !directory) return;
+  try {
+    const child = spawn(AGIT, ["hooks", "settle", "--runtime", "opencode"], {
+      detached: true,
+      stdio: ["pipe", "ignore", "ignore"],
+    });
+    child.on("error", () => {});
+    child.stdin.on("error", () => {});
+    child.stdin.end(JSON.stringify({ session_id: session, cwd: directory }));
+    child.unref();
+  } catch {}
+}
+
+const server = async ({ directory }) => ({
   event: async ({ event }) => {
     if (event?.type !== "session.idle") return;
-    const session = event.properties?.sessionID;
-    if (typeof session !== "string" || session === "") return;
-    try {
-      const child = spawn(AGIT, ["hooks", "settle", "--runtime", "opencode"], {
-        detached: true,
-        stdio: ["pipe", "ignore", "ignore"],
-      });
-      child.on("error", () => {});
-      child.stdin.on("error", () => {});
-      child.stdin.end(JSON.stringify({ session_id: session, cwd: directory }));
-      child.unref();
-    } catch {}
+    settle(event.properties?.sessionID, directory);
   },
 });
+
+const types = ["session.execution.succeeded", "session.execution.failed", "session.execution.interrupted"];
+const seen = (globalThis[Symbol.for("agentgit.opencode.settled")] ??= new Set());
+
+function setup(ctx) {
+  const controller = new AbortController();
+  async function listen() {
+    for await (const event of ctx.event.subscribe({ types, signal: controller.signal })) {
+      const session = event.data?.sessionID;
+      if (!types.includes(event.type) || !session || !event.id || seen.has(event.id)) continue;
+      let directory = event.location?.directory;
+      if (!directory) {
+        try {
+          directory = (await ctx.session.get({ sessionID: session }))?.location?.directory;
+        } catch {}
+      }
+      directory ||= ctx.location?.directory;
+      if (!directory || seen.has(event.id)) continue;
+      seen.add(event.id);
+      if (seen.size > 4096) seen.delete(seen.values().next().value);
+      settle(session, directory);
+    }
+  }
+  void listen().catch((error) => {
+    if (!controller.signal.aborted) console.error("agit: OpenCode event subscription stopped", error?.name);
+  });
+  return () => controller.abort();
+}
+
+export default { id: "agit", server, setup };

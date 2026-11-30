@@ -1589,7 +1589,10 @@ pub(crate) fn completed_native_boundary(runtime: &str, text: &str) -> crate::Res
     }
     let adapter = crate::adapter::get(runtime)?;
     let session = adapter.parse(text)?;
-    if adapter.requires_turn_end() {
+    if adapter.requires_turn_end()
+        || (runtime == "opencode"
+            && crate::adapter::opencode::records_execution_ends(text, &session))
+    {
         // A returned tool or commentary message does not close the native user turn.
         let Some(line) = session
             .events
@@ -1996,6 +1999,9 @@ fn completed_turn_chunks(
 /// the start of an execution: the region after a materialized baseline begins with no
 /// completion record, and so does the region after a settlement that ended at one.
 fn records_completions(runtime: &str, region: &str, ir: &Session) -> bool {
+    if runtime == "opencode" {
+        return crate::adapter::opencode::records_execution_ends(region, ir);
+    }
     if runtime == "claude-code" {
         return crate::adapter::claude_code::records_stop_reasons(region);
     }
@@ -6177,6 +6183,30 @@ mod tests {
     }
 
     const META: &str = r#"{"type":"session_meta","payload":{"id":"AB","cwd":"/repo/one"}}"#;
+
+    #[test]
+    fn opencode_v2_saves_through_idle_while_the_next_reply_can_still_change() {
+        let meta = "{\"kind\":\"opencode.meta\",\"version\":\"2.4.3\"}\n";
+        let turn = concat!(
+            "{\"kind\":\"session_message\",\"type\":\"user\",\"data\":{\"text\":\"question\"}}\n",
+            "{\"kind\":\"session_message\",\"type\":\"assistant\",\"data\":{\"content\":[{\"type\":\"text\",\"text\":\"partial\"}]}}\n",
+        );
+        let idle = "{\"kind\":\"session_message\",\"type\":\"idle\",\"data\":{\"outcome\":\"succeeded\"}}\n";
+        let boundary = |text: &str| completed_native_boundary("opencode", text).unwrap();
+        let first = format!("{meta}{turn}");
+        assert_eq!(boundary(&first), None);
+        let completed = format!("{first}{idle}");
+        let streaming = format!("{completed}{turn}");
+        assert!(has_in_flight_turn("opencode", &streaming).unwrap());
+        assert_eq!(boundary(&streaming), Some(completed.len() as u64));
+        let finished = format!(
+            "{completed}{}{idle}",
+            turn.replace("partial", "final answer")
+        );
+        assert_eq!(boundary(&finished), Some(finished.len() as u64));
+        let transitional = first.replace("2.4.3", "1.19.5");
+        assert_eq!(boundary(&transitional), Some(transitional.len() as u64));
+    }
 
     fn codex_user(t: &str) -> String {
         format!(

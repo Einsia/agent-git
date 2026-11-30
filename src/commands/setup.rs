@@ -318,6 +318,16 @@ fn run_setup(mut args: Args) -> CmdResult {
         // It follows a setup that happened: with none yet, or once the person declined it at the
         // setup notice, an upgrade sets nothing up, since upgrading agit is no answer to that.
         let off = skill_off::read();
+        if !off.contains("opencode")
+            && let Some(path) = native::opencode_plugin_path()
+        {
+            let exe = exe_str();
+            if native::opencode_plugin_state(&path, &exe) == native::OpencodePlugin::Older
+                && !native::opencode_at(&path, &exe).succeeded()
+            {
+                return Ok(ExitCode::Precondition);
+            }
+        }
         if presence::record().declined_at.is_some()
             || (off.is_empty() && !crate::adapter::setup_runtimes().any(runtime_set_up))
         {

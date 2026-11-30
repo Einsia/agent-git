@@ -164,7 +164,7 @@ pub(super) fn opencode(exe: &str) -> SetupReport {
     opencode_at(&path, exe)
 }
 
-fn opencode_at(path: &Path, exe: &str) -> SetupReport {
+pub(super) fn opencode_at(path: &Path, exe: &str) -> SetupReport {
     if opencode_plugin_state(path, exe) == OpencodePlugin::Foreign {
         ui::warning(&format!(
             "cannot install the OpenCode plugin: {} is a file agit did not write, so it was left as it is",
@@ -410,7 +410,7 @@ mod tests {
     /// Setup owns one file in OpenCode's plugin folder, recognized by its first line. It writes
     /// and replaces only that file, leaves a file of the same name that it did not write as it
     /// is, and removal deletes only its own. The plugin it writes runs this agit, starts it
-    /// detached on `session.idle` alone, and hands it nothing but the conversation's id and
+    /// detached at turn end, and hands it nothing but the conversation's id and
     /// folder. The folder is the one OpenCode loads plugins from: under an absolute
     /// `$XDG_CONFIG_HOME`, else `~/.config`. A setup that overwrote by name would destroy the
     /// person's own plugin; one that passed more would hand agit the conversation through a path
