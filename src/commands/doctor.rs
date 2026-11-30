@@ -1046,13 +1046,15 @@ fn runtime_row(ad: &dyn adapter::Adapter) -> (String, Check) {
     let cap = ad.capability();
     let info = format!("{} · format {}", cap.label(), ad.format());
     match cap {
-        adapter::Capability::Resumable => match adapter::which(ad.cli()) {
-            Some(p) => (label, Check::Ok(format!("{info} · {}", ui::tilde(&p)))),
-            None => (
-                label,
-                Check::Warn(format!("{info} · `{}` is not on PATH", ad.cli())),
-            ),
-        },
+        adapter::Capability::Resumable | adapter::Capability::LocalResume => {
+            match adapter::which(ad.cli()) {
+                Some(p) => (label, Check::Ok(format!("{info} · {}", ui::tilde(&p)))),
+                None => (
+                    label,
+                    Check::Warn(format!("{info} · `{}` is not on PATH", ad.cli())),
+                ),
+            }
+        }
         adapter::Capability::ImportOnly | adapter::Capability::ExportOnly => {
             (label, Check::Ok(format!("{info} · {}", cap.next_hint())))
         }

@@ -80,7 +80,7 @@ pub fn install(
     // `Event.line` and hands them to the target with the render — so the calls the model sees on
     // both sides are as close to the same content as possible.
     let src = adapter::get(source_rt)?;
-    let ir = src.parse(content)?;
+    let ir = src.parse_for_replay(content)?;
     let details = adapter::enrich::tool_details(src.format(), content, &ir);
     let rendered = dst.render_with(&ir, &new_id, cwd, &details)?;
     Ok((dst.install(&rendered, &new_id, cwd)?, true))

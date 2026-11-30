@@ -69,6 +69,9 @@ const CWD_SCAN_BYTES: u64 = 16 * 1024 * 1024;
 /// since the records that follow it name the directory too. A record cut by the end of the file
 /// or of the scan budget provides nothing.
 pub(crate) fn recorded_cwd(path: &std::path::Path) -> Option<String> {
+    if let Some(id) = super::antigravity_cli::path_id(path) {
+        return super::antigravity_cli::recorded_workspace(id);
+    }
     first_recorded(path, record_cwd)
 }
 
@@ -87,7 +90,12 @@ pub(crate) fn recorded_start(path: &std::path::Path) -> Option<chrono::DateTime<
                 .as_i64()
                 .and_then(chrono::DateTime::from_timestamp_millis);
         }
-        let stamp = record.get("timestamp")?.as_str()?;
+        let stamp = if super::antigravity_cli::native_step(record) {
+            record.get("created_at")
+        } else {
+            record.get("timestamp")
+        }?
+        .as_str()?;
         chrono::DateTime::parse_from_rfc3339(stamp)
             .ok()
             .map(|at| at.with_timezone(&chrono::Utc))

@@ -21,6 +21,84 @@ fn report(label: &str, result: crate::Result<()>) -> SetupReport {
     }
 }
 
+const AGY_GROUP: &str = "agentgit-cli";
+
+fn agy_hook_file() -> Option<std::path::PathBuf> {
+    Some(crate::infra::config::user_home()?.join(".gemini/config/hooks.json"))
+}
+
+fn agy_managed(group: &Value) -> bool {
+    super::HOOKS.iter().all(|(event, argv)| {
+        group[event].as_array().is_some_and(|hooks| {
+            hooks.len() == 1
+                && hooks[0]["command"].as_str().is_some_and(|command| {
+                    super::is_our_hook(
+                        command,
+                        &super::hook_arguments(argv, Some("antigravity-cli")),
+                    )
+                })
+        })
+    })
+}
+
+pub(super) fn agy_installed() -> bool {
+    agy_hook_file()
+        .and_then(|path| {
+            crate::domain::storage::read_bytes_capped(&path, super::HOOK_FILE_LIMIT).ok()
+        })
+        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+        .is_some_and(|doc| agy_managed(&doc[AGY_GROUP]) && doc[AGY_GROUP]["enabled"] != false)
+}
+
+pub(super) fn agy(exe: &str, installed_only: bool) -> SetupReport {
+    let result = (|| {
+        let path = agy_hook_file().context("the user home is not set")?;
+        if installed_only && !path.try_exists()? {
+            return Ok(());
+        }
+        let text = if path.try_exists()? {
+            String::from_utf8(crate::domain::storage::read_bytes_capped(
+                &path,
+                super::HOOK_FILE_LIMIT,
+            )?)?
+        } else {
+            "{}\n".to_owned()
+        };
+        let mut doc: Value = serde_json::from_str(&text)?;
+        ensure!(doc.is_object(), "expected a hook group map");
+        if let Some(group) = doc.get(AGY_GROUP) {
+            ensure!(
+                agy_managed(group),
+                "{AGY_GROUP} already contains other hooks"
+            );
+        } else if installed_only {
+            return Ok(());
+        }
+        let change = |doc: &mut Value| {
+            for (event, argv) in super::HOOKS {
+                let command = super::hook_command(exe, argv, Some("antigravity-cli"));
+                if doc[AGY_GROUP][event].is_array() {
+                    doc[AGY_GROUP][event][0]["command"] = json!(command);
+                } else {
+                    doc[AGY_GROUP][event] = json!([{"type":"command","command":command}]);
+                }
+            }
+        };
+        change(&mut doc);
+        let edited = super::json_text::edit(&text, &doc, change)
+            .context("cannot edit the hook map unambiguously")?;
+        if edited != text {
+            let parent = path.parent().context("missing hook directory")?;
+            std::fs::create_dir_all(parent)?;
+            let mut file = tempfile::NamedTempFile::new_in(parent)?;
+            file.write_all(edited.as_bytes())?;
+            file.persist(&path)?;
+        }
+        Ok(())
+    })();
+    report("Antigravity CLI hooks", result)
+}
+
 #[cfg(unix)]
 pub(super) fn claude() -> SetupReport {
     report(

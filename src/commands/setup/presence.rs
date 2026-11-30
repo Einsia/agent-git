@@ -439,6 +439,7 @@ fn integrations(runtime: &str, installed: bool) -> &'static str {
         "codex" => "Skill, MCP, and hooks if this Codex supports them",
         "cursor" | "opencode" => "Skill, MCP",
         "pi" => "Skill, extension",
+        "antigravity-cli" => "Skill, hooks",
         "hermes" if installed => "Skill, hooks, MCP",
         "openclaw" if installed => "Skill, hooks",
         _ => "Skill",

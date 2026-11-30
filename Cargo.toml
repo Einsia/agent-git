@@ -111,7 +111,6 @@ rc = [
     "dep:agit-peer",
     "dep:agit-controller",
     "dep:agit-tunnel",
-    "dep:url",
     "dep:shlex",
     "secret-vault",
     "dep:tokio",
@@ -275,7 +274,7 @@ futures-util = { version = "0.3", default-features = false, features = ["sink", 
 portable-pty = { version = "0.9", optional = true }
 
 shlex = { version = "2", optional = true }
-url = { version = "2", optional = true }
+url = "2"
 # `fs.readSessionImage` reads only an image an agent reply shows, so the device has to find the
 # images of a reply as the Workspace page's CommonMark renderer does: a hand-written pattern
 # would count an image inside a code span, or miss an escaped or reference-style destination.
