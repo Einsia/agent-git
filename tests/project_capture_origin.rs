@@ -291,15 +291,31 @@ fn agy_continues_the_original_tool_conversation_and_settles_the_resumed_turn_onc
         "{resumed}"
     );
     fs::write(&path, fixture).unwrap();
-    let stop = || {
+    let mut payload: serde_json::Value =
+        serde_json::from_str(include_str!("fixtures/agy-1.5.20-stop.json")).unwrap();
+    for field in ["artifactDirectoryPath", "transcriptPath"] {
+        let relative = payload[field]
+            .as_str()
+            .unwrap()
+            .strip_prefix("/home/tester/")
+            .unwrap();
+        payload[field] = serde_json::json!(lab.home.join(relative));
+    }
+    payload["cwd"] = serde_json::json!(lab.work);
+    payload["workspacePaths"] = serde_json::json!([lab.work]);
+    fs::write(
+        path.with_file_name("transcript_full.jsonl"),
+        "full log only",
+    )
+    .unwrap();
+    let stop = |payload: &serde_json::Value| {
         let mut child = lab
             .command()
             .args(["hooks", "settle", "--runtime", "antigravity-cli"])
             .stdin(std::process::Stdio::piped())
             .spawn()
             .unwrap();
-        let payload = serde_json::json!({"conversationId":CAPTURED,"transcriptPath":path,"workspacePaths":[lab.work],"executionNum":1,"fullyIdle":true,"terminationReason":"model_stop"});
-        serde_json::to_writer(child.stdin.take().unwrap(), &payload).unwrap();
+        serde_json::to_writer(child.stdin.take().unwrap(), payload).unwrap();
         assert!(child.wait().unwrap().success());
         stop_requests::finish(
             &mut lab.command(),
@@ -308,9 +324,16 @@ fn agy_continues_the_original_tool_conversation_and_settles_the_resumed_turn_onc
             CAPTURED,
         );
     };
-    stop();
+    let mut busy = payload.clone();
+    busy["fullyIdle"] = false.into();
+    stop(&busy);
+    let mut wrong_session = payload.clone();
+    wrong_session["conversationId"] = IMPORTED.into();
+    stop(&wrong_session);
+    assert_eq!(lab.meta_at("marker")["turn"], 1);
+    stop(&payload);
     let tip = lab.meta_at("marker");
-    stop();
+    stop(&payload);
     assert_eq!(lab.meta_at("marker"), tip);
     assert_eq!(tip["turn"], 2);
 }

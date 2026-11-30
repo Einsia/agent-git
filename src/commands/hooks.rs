@@ -422,9 +422,6 @@ fn event_from(runtime: Option<&str>, buf: &str) -> Option<Event> {
         let payload: serde_json::Value = serde_json::from_str(buf).ok()?;
         let id = payload["conversationId"].as_str()?;
         let path = std::path::Path::new(payload["transcriptPath"].as_str()?);
-        if crate::adapter::antigravity_cli::path_id(path)? != id {
-            return None;
-        }
         let [workspace] = payload["workspacePaths"].as_array()?.as_slice() else {
             return None;
         };
@@ -432,10 +429,16 @@ fn event_from(runtime: Option<&str>, buf: &str) -> Option<Event> {
         if !std::path::Path::new(cwd).is_absolute() {
             return None;
         }
-        let stop = payload.get("executionNum").is_some();
+        let stop = match payload.get("hookEventName") {
+            Some(name) if name == "Stop" => true,
+            Some(name) if name == "SessionStart" => false,
+            None => payload.get("executionNum").is_some(),
+            _ => return None,
+        };
         if stop && payload["fullyIdle"] != true {
             return None;
         }
+        let path = crate::adapter::antigravity_cli::hook_transcript(id, path, stop)?;
         return Some(Event {
             session_id: id.to_owned(),
             cwd: Some(cwd.to_owned()),

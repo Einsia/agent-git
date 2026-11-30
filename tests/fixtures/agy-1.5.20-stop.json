@@ -1,0 +1,15 @@
+{
+  "artifactDirectoryPath": "/home/tester/.gemini/antigravity-cli/brain/aaaaaaaa-0000-4000-8000-000000000041",
+  "continuationActive": false,
+  "conversationId": "aaaaaaaa-0000-4000-8000-000000000041",
+  "cwd": "/workspace",
+  "error": "",
+  "executionNum": 0,
+  "fullyIdle": true,
+  "hookEventName": "Stop",
+  "lastUserInput": "Reply with the word amber.",
+  "modelName": "gemini-4-neon-medium",
+  "terminationReason": "NO_TOOL_CALL",
+  "transcriptPath": "/home/tester/.gemini/antigravity-cli/brain/aaaaaaaa-0000-4000-8000-000000000041/.system_generated/logs/transcript_full.jsonl",
+  "workspacePaths": ["/workspace"]
+}
