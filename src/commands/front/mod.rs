@@ -1041,7 +1041,7 @@ pub(crate) fn held_sessions(root: &Path) -> Result<Vec<String>> {
         )
     };
     let mut held = std::collections::BTreeSet::new();
-    for runtime in ["claude-code", "codex"] {
+    for runtime in ["claude-code", "codex", "antigravity-cli"] {
         let adapter = adapter::get(runtime)?;
         for session in adapter.every_session().with_context(unreadable)? {
             let cwd = session

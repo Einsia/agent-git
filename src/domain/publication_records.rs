@@ -54,6 +54,7 @@ pub const RUNTIMES: &[&str] = &[
     "openclaw",
     "workbuddy",
     "gemini-cli",
+    "antigravity-cli",
     "pi",
 ];
 
@@ -269,6 +270,7 @@ impl Classifier {
             "openclaw" => openclaw(record),
             "workbuddy" => workbuddy(record),
             "gemini-cli" => gemini(record),
+            "antigravity-cli" => agy(content),
             "pi" => pi(record),
             _ => None,
         }
@@ -1607,6 +1609,36 @@ const GEMINI_SYSTEM_NOTE: &str = "<system_note>";
 ///
 /// Only fields present are kept, and a kept record judged again is unchanged, so a record the CLI
 /// published, or the part of one a later snapshot added, passes the Hub's judgement as it is.
+fn agy(step: &Value) -> Option<Value> {
+    if !crate::adapter::antigravity_cli::native_step(step) || step["status"] != "DONE" {
+        return None;
+    }
+    let mut kept = serde_json::json!({"type":step["type"], "source":step["source"], "status":"DONE", "step_index":step["step_index"]});
+    if let Some(stamp) = step["created_at"].as_str() {
+        kept["created_at"] = Value::from(stamp);
+    }
+    match (step["source"].as_str()?, step["type"].as_str()?) {
+        ("USER_EXPLICIT", "USER_INPUT") => {
+            let text = crate::adapter::antigravity_cli::user_request(step["content"].as_str()?)?;
+            kept["content"] = Value::from(format!("<USER_REQUEST>\n{text}\n</USER_REQUEST>"));
+        }
+        ("MODEL", "GENERIC") => kept["content"] = Value::from(step["content"].as_str()?),
+        ("MODEL", "PLANNER_RESPONSE") => {
+            if let Some(body) = step["content"].as_str() {
+                kept["content"] = Value::from(body);
+            }
+            if let Some(calls) = step["tool_calls"].as_array() {
+                kept["tool_calls"] = Value::Array(calls.iter().filter_map(|call| Some(serde_json::json!({"name":call["name"].as_str()?, "args":call.get("args")?}))).collect());
+            }
+            if kept.get("content").is_none() && kept.get("tool_calls").is_none() {
+                return None;
+            }
+        }
+        _ => return None,
+    }
+    Some(kept)
+}
+
 fn gemini(record: &Map<String, Value>) -> Option<Value> {
     if let Some(target) = record.get("$rewindTo") {
         return gemini_id(target).then(|| serde_json::json!({"$rewindTo": target}));

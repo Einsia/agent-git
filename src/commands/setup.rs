@@ -717,6 +717,9 @@ fn install_hooks(runtime: Targets<'_>) -> SetupReport {
             Err(_) => report.merge(SetupReport::failure()),
         }
     }
+    if runtime.wants("antigravity-cli") {
+        report.merge(native::agy(&exe, false));
+    }
     for id in ["hermes", "openclaw"] {
         if runtime.wants(id)
             && (runtime.named(id)
@@ -832,6 +835,9 @@ fn carries_hook(settings: &serde_json::Value, event: &str, arguments: &str) -> b
 /// another agit: pointing those at this one would replace a choice the person made.
 fn repair_hooks(runtime: Targets<'_>, exe: &str) -> SetupReport {
     let mut report = SetupReport::default();
+    if runtime.wants("antigravity-cli") && native::agy_installed() {
+        report.merge(native::agy(exe, true));
+    }
     for (id, label, path, runtime_flag) in hook_files() {
         if runtime.wants(id)
             && let Some(path) = path
@@ -895,6 +901,7 @@ pub(crate) fn hooks_installed() -> bool {
 /// configuration. A runtime agit writes no hooks for has none.
 pub(crate) fn runtime_hooks_installed(runtime: &str) -> bool {
     match runtime {
+        "antigravity-cli" => native::agy_installed(),
         "hermes" => crate::adapter::hermes::home().is_ok_and(|root| {
             crate::domain::storage::read_bytes_capped(&root.join("config.yaml"), HOOK_FILE_LIMIT)
                 .ok()

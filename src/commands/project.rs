@@ -1150,7 +1150,7 @@ fn candidates(project: &Project) -> Result<Vec<Candidate>> {
     let mut result = Vec::new();
     let mut seen = BTreeSet::new();
     let worktrees = crate::domain::worktree::of(&project.root);
-    for runtime in ["codex", "claude-code", "pi"] {
+    for runtime in ["codex", "claude-code", "pi", "antigravity-cli"] {
         let adapter = adapter::get(runtime)?;
         for session in adapter.all_session_choices()? {
             let cwd = session
@@ -3441,7 +3441,7 @@ pub(crate) fn earlier_count(root: &Path) -> usize {
 /// saves it would leave it unsaved.
 fn captured_runtime(runtime: &str, session: &str) -> bool {
     match runtime {
-        "codex" | "claude-code" => true,
+        "codex" | "claude-code" | "antigravity-cli" => true,
         "opencode" => opencode_capture_allowed(session),
         "pi" => pi_capture_allowed(session),
         _ => false,
@@ -3474,7 +3474,10 @@ fn capture_inner(
     let Some(cwd) = cwd.and_then(|p| Path::new(p).canonicalize().ok()) else {
         return Ok(StopCapture::Unhandled);
     };
-    if !matches!(runtime, "codex" | "claude-code" | "opencode" | "pi") {
+    if !matches!(
+        runtime,
+        "codex" | "claude-code" | "opencode" | "pi" | "antigravity-cli"
+    ) {
         return Ok(StopCapture::Unhandled);
     }
     let Some((project, _)) = governing(&cwd)? else {
@@ -7286,13 +7289,13 @@ fn listed() -> Result<(Vec<Listed>, Vec<Unreadable>)> {
 /// could not be listed.
 fn assign_sessions(folders: &mut [Listed]) -> Result<Vec<Unreadable>> {
     let mut unreadable = Vec::new();
-    for runtime in ["claude-code", "codex"] {
+    for runtime in ["claude-code", "codex", "antigravity-cli"] {
         let Ok(sessions) = adapter::get(runtime)?.all_session_choices() else {
             unreadable.push(Unreadable {
-                what: if runtime == "codex" {
-                    "Codex conversations"
-                } else {
-                    "Claude Code conversations"
+                what: match runtime {
+                    "codex" => "Codex conversations",
+                    "antigravity-cli" => "Antigravity CLI conversations",
+                    _ => "Claude Code conversations",
                 },
                 path: None,
             });

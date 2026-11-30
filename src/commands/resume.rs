@@ -2627,6 +2627,10 @@ fn materialize_and_resume(
 ) -> crate::Result<Resumed> {
     // Cursor is import-only: refused before any work starts (PRD).
     let dst_ad = adapter::get(to)?;
+    anyhow::ensure!(
+        dst_ad.capability() != adapter::Capability::LocalResume,
+        "{to} needs the original local conversation at this branch tip. Use the original computer and workspace, or select another runtime."
+    );
     if !matches!(
         dst_ad.capability(),
         adapter::Capability::Resumable | adapter::Capability::ExportOnly

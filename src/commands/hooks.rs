@@ -418,6 +418,37 @@ fn read_event(runtime: Option<&str>) -> Option<Event> {
 }
 
 fn event_from(runtime: Option<&str>, buf: &str) -> Option<Event> {
+    if runtime.and_then(|name| crate::adapter::normalize(name).ok()) == Some("antigravity-cli") {
+        let payload: serde_json::Value = serde_json::from_str(buf).ok()?;
+        let id = payload["conversationId"].as_str()?;
+        let path = std::path::Path::new(payload["transcriptPath"].as_str()?);
+        if crate::adapter::antigravity_cli::path_id(path)? != id {
+            return None;
+        }
+        let [workspace] = payload["workspacePaths"].as_array()?.as_slice() else {
+            return None;
+        };
+        let cwd = workspace.as_str()?;
+        if !std::path::Path::new(cwd).is_absolute() {
+            return None;
+        }
+        let stop = payload.get("executionNum").is_some();
+        if stop && payload["fullyIdle"] != true {
+            return None;
+        }
+        return Some(Event {
+            session_id: id.to_owned(),
+            cwd: Some(cwd.to_owned()),
+            transcript_path: Some(path.to_str()?.to_owned()),
+            source: if stop { Source::Other } else { Source::Startup },
+            session_title: None,
+            hook_event_name: Some(if stop { "Stop" } else { "SessionStart" }.into()),
+            #[cfg(unix)]
+            permission_mode: None,
+            prompt_id: None,
+            shows_notice: false,
+        });
+    }
     let mut event = parse_event(buf)?;
     match runtime.and_then(|runtime| crate::adapter::normalize(runtime).ok()) {
         Some("workbuddy") if event.cwd.is_none() => {
@@ -501,6 +532,17 @@ fn side_conversation(runtime: &str, ev: &Event) -> bool {
 /// better; in those cases the reported directory is the start. Any other event without a recorded
 /// directory has no known start and is captured by no project.
 fn session_origin(ev: &Event) -> Option<String> {
+    if let Some(id) = ev
+        .transcript_path
+        .as_deref()
+        .and_then(|path| crate::adapter::antigravity_cli::path_id(std::path::Path::new(path)))
+    {
+        let indexed = crate::adapter::antigravity_cli::recorded_workspace(id)?;
+        let cwd = std::path::Path::new(ev.cwd.as_deref()?)
+            .canonicalize()
+            .ok()?;
+        return (std::path::Path::new(&indexed).canonicalize().ok()? == cwd).then_some(indexed);
+    }
     match ev.transcript_path.as_deref() {
         Some(path) => crate::tui::screens::selector::recorded_cwd(std::path::Path::new(path))
             .or_else(|| {
@@ -1644,8 +1686,10 @@ fn prepare_stop(
         let Some(origin) = session_origin(event) else {
             return Ok(StopPreparation::Inline);
         };
-        if matches!(rt, "claude-code" | "codex" | "opencode" | "pi")
-            && super::project::has_governing_project(std::path::Path::new(&origin))?
+        if matches!(
+            rt,
+            "claude-code" | "codex" | "opencode" | "pi" | "antigravity-cli"
+        ) && super::project::has_governing_project(std::path::Path::new(&origin))?
         {
             return Ok(StopPreparation::ProjectWorker);
         }

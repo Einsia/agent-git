@@ -97,7 +97,11 @@ fn parse_selected<E: Borrow<Envelope>>(
     for (key, group) in groups {
         let parser = adapter::get(&key.source)
             .with_context(|| format!("cannot render saved transcript source `{}`", key.source))?;
-        let parsed = parser.parse(&group.raw)?;
+        let parsed = if enrich {
+            parser.parse_for_replay(&group.raw)?
+        } else {
+            parser.parse(&group.raw)?
+        };
         let details = if enrich {
             parser.tool_details(&group.raw, &parsed, true)
         } else {

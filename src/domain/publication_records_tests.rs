@@ -443,6 +443,16 @@ fn every_runtime_keeps_its_replies_and_tools_and_withholds_unmarked_user_message
     use RecordClass::*;
     let cases = [
         (
+            "antigravity-cli",
+            json!({"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","content":"<USER_REQUEST>\nread\n</USER_REQUEST>\n<ADDITIONAL_METADATA>private</ADDITIONAL_METADATA>"}),
+            RuntimeContext,
+        ),
+        (
+            "antigravity-cli",
+            json!({"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","tool_calls":[{"name":"read_file","args":{"Path":"marker.txt"}}]}),
+            Conversation,
+        ),
+        (
             "pi",
             json!({"type":"message","id":"u1","parentId":null,"timestamp":"t","message":{"role":"user","content":[{"type":"text","text":"fix"}]}}),
             Conversation,

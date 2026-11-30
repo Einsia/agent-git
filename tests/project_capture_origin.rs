@@ -8,6 +8,8 @@
 
 #[path = "support/lab_env.rs"]
 mod lab_env;
+#[path = "support/stop_requests.rs"]
+mod stop_requests;
 
 use lab_env::LabEnv;
 use std::process::Command;
@@ -57,9 +59,9 @@ impl Lab {
         }
     }
 
-    fn run(&self, args: &[&str]) -> String {
-        let out = Command::new(env!("CARGO_BIN_EXE_agit"))
-            .args(args)
+    fn command(&self) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_agit"));
+        command
             .current_dir(&self.work)
             .env_clear_local()
             .env("PATH", std::env::var_os("PATH").unwrap_or_default())
@@ -68,9 +70,12 @@ impl Lab {
             .env("AGIT_HUB_URL", HUB)
             .env("AGIT_YES", "1")
             .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env("GIT_TERMINAL_PROMPT", "0")
-            .output()
-            .unwrap();
+            .env("GIT_TERMINAL_PROMPT", "0");
+        command
+    }
+
+    fn run(&self, args: &[&str]) -> String {
+        let out = self.command().args(args).output().unwrap();
         assert!(
             out.status.success(),
             "`agit {}` failed:\n{}{}",
@@ -186,4 +191,126 @@ fn a_project_capture_records_its_opener_in_the_line_it_opens() {
         "--independent",
     ]);
     assert!(lab.capture_at("notes").is_null());
+}
+
+#[test]
+fn agy_continues_the_original_tool_conversation_and_settles_the_resumed_turn_once() {
+    let lab = Lab::new();
+    let native = lab.home.join(".gemini/antigravity-cli");
+    let path = native
+        .join("brain")
+        .join(CAPTURED)
+        .join(".system_generated/logs/transcript.jsonl");
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::create_dir_all(native.join("conversations")).unwrap();
+    fs::write(
+        native.join("conversations").join(format!("{CAPTURED}.db")),
+        [],
+    )
+    .unwrap();
+    let db = rusqlite::Connection::open(native.join("conversation_summaries.db")).unwrap();
+    db.execute_batch("CREATE TABLE conversation_summaries(conversation_id TEXT,workspace_uris TEXT,parent_conversation_id TEXT,title TEXT,last_modified_time TEXT)").unwrap();
+    db.execute(
+        "INSERT INTO conversation_summaries VALUES(?,?,'','','')",
+        [
+            CAPTURED,
+            &serde_json::json!([url::Url::from_directory_path(&lab.work).unwrap().as_str()])
+                .to_string(),
+        ],
+    )
+    .unwrap();
+    let fixture = include_str!("fixtures/agy-1.5.20-resumed.jsonl");
+    let first = fixture.lines().take(4).collect::<Vec<_>>().join("\n") + "\n";
+    fs::write(&path, first).unwrap();
+    let adapter = agit::adapter::get("agy").unwrap();
+    let parsed = adapter.parse(fixture).unwrap();
+    assert!(
+        parsed
+            .events
+            .iter()
+            .any(|event| event.tool.as_deref() == Some("read_file"))
+    );
+    assert!(
+        parsed
+            .events
+            .iter()
+            .any(|event| event.kind == agit::adapter::EventKind::ToolResult
+                && event.text.as_deref().unwrap().contains("amber"))
+    );
+    let saved = agit::domain::transcript::wrap_lines(
+        fixture,
+        adapter.id(),
+        &format!("agit-{}", "a".repeat(40)),
+    );
+    let (converted, _) = agit::domain::transcript::display::render_native(
+        &saved,
+        "claude-code",
+        CAPTURED,
+        &lab.work,
+    )
+    .unwrap();
+    let rows: Vec<serde_json::Value> = converted
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let blocks: Vec<_> = rows
+        .iter()
+        .filter_map(|row| row["message"]["content"].as_array())
+        .flatten()
+        .collect();
+    let call = blocks
+        .iter()
+        .find(|block| block["type"] == "tool_use")
+        .unwrap();
+    assert_eq!(call["name"], "read_file");
+    assert_eq!(call["input"]["Path"], "\"/workspace/marker.txt\"");
+    let evidence = blocks
+        .iter()
+        .find_map(|block| {
+            block["text"]
+                .as_str()
+                .filter(|body| body.starts_with("[Antigravity CLI tool output without a call ID]"))
+        })
+        .unwrap();
+    assert!(evidence.ends_with("1: amber"));
+    assert_eq!(converted.matches("1: amber").count(), 1);
+    lab.run(&["init", "qa"]);
+    lab.run(&[
+        "import",
+        CAPTURED,
+        "--from",
+        "agy",
+        "--into",
+        "me/qa@marker",
+        "--independent",
+        "--project-capture",
+    ]);
+    let resumed = lab.run(&["resume", "me/qa@marker", "--as", "agy", "--no-launch"]);
+    assert!(
+        resumed.contains(&format!("agy --conversation {CAPTURED}")),
+        "{resumed}"
+    );
+    fs::write(&path, fixture).unwrap();
+    let stop = || {
+        let mut child = lab
+            .command()
+            .args(["hooks", "settle", "--runtime", "antigravity-cli"])
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let payload = serde_json::json!({"conversationId":CAPTURED,"transcriptPath":path,"workspacePaths":[lab.work],"executionNum":1,"fullyIdle":true,"terminationReason":"model_stop"});
+        serde_json::to_writer(child.stdin.take().unwrap(), &payload).unwrap();
+        assert!(child.wait().unwrap().success());
+        stop_requests::finish(
+            &mut lab.command(),
+            &lab.agit_home,
+            "antigravity-cli",
+            CAPTURED,
+        );
+    };
+    stop();
+    let tip = lab.meta_at("marker");
+    stop();
+    assert_eq!(lab.meta_at("marker"), tip);
+    assert_eq!(tip["turn"], 2);
 }

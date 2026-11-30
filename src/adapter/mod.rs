@@ -24,7 +24,7 @@
 //! — "any compression or distillation loses the part that is hardest to rebuild, namely 'why not
 //! that way'" — is about exactly this.
 
-mod antigravity_cli;
+pub mod antigravity_cli;
 pub mod claude_code;
 pub mod claude_desktop;
 pub mod codex;
@@ -603,6 +603,8 @@ pub enum Capability {
     /// CLI entry point.
     ImportOnly,
 
+    LocalResume,
+
     /// It can produce a real deliverable (a file plus one hand-off instruction), but the last
     /// step happens in a process agit cannot observe, so **agit cannot claim success**.
     ///
@@ -619,6 +621,7 @@ impl Capability {
     pub fn label(self) -> &'static str {
         match self {
             Capability::ImportOnly => "read-only",
+            Capability::LocalResume => "local resume",
             Capability::ExportOnly => "export-only",
             Capability::Resumable => "resumable",
         }
@@ -633,6 +636,7 @@ impl Capability {
     pub fn next_hint(self) -> &'static str {
         match self {
             Capability::ImportOnly => "importable, but not a resume target",
+            Capability::LocalResume => "continue the original conversation on this computer",
             Capability::ExportOnly => {
                 "after installing, the target app picks it up itself — agit cannot observe the result"
             }
@@ -916,6 +920,10 @@ pub trait Adapter {
 
     fn parse(&self, text: &str) -> Result<Session>;
 
+    fn parse_for_replay(&self, text: &str) -> Result<Session> {
+        self.parse(text)
+    }
+
     /// Parse from a **path**.
     ///
     /// # Why `parse(&str)` alone is not enough
@@ -984,7 +992,10 @@ pub trait Adapter {
     /// **Callers above must check it before starting work**, or this system's worst failure shape
     /// follows — the command returns successfully and the user opens the runtime to nothing.
     fn installable(&self) -> bool {
-        self.capability() != Capability::ImportOnly
+        matches!(
+            self.capability(),
+            Capability::Resumable | Capability::ExportOnly
+        )
     }
 
     fn available(&self) -> bool {
@@ -1172,7 +1183,7 @@ pub fn infer_runtime(text: &str) -> Option<&'static str> {
         let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else {
             continue;
         };
-        if v["format"] == "antigravity-cli-text-turn-v1" {
+        if v["format"] == "antigravity-cli-text-turn-v1" || antigravity_cli::native_step(&v) {
             return Some("antigravity-cli");
         }
         if matches!(
@@ -1354,8 +1365,8 @@ mod tests {
             ("pi", Capability::Resumable, "pi"),
             (
                 "antigravity-cli",
-                Capability::ImportOnly,
-                "antigravity-cli-text-turn-v1",
+                Capability::LocalResume,
+                "antigravity-cli",
             ),
         ];
         let got: Vec<_> = all()
@@ -1407,7 +1418,10 @@ mod tests {
         for a in all() {
             assert_eq!(
                 a.installable(),
-                a.capability() != Capability::ImportOnly,
+                matches!(
+                    a.capability(),
+                    Capability::Resumable | Capability::ExportOnly
+                ),
                 "{}'s installable() must be derived from capability()",
                 a.id()
             );
