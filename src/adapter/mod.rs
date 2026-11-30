@@ -941,7 +941,11 @@ pub trait Adapter {
     fn parse_at(&self, path: &Path) -> Result<Session> {
         let text = std::fs::read_to_string(path)
             .with_context(|| format!("cannot read {}", path.display()))?;
-        self.parse(&text)
+        self.parse_observed_at(path, &text)
+    }
+
+    fn parse_observed_at(&self, _path: &Path, text: &str) -> Result<Session> {
+        self.parse(text)
     }
 
     /// Render into a format this runtime can resume from.

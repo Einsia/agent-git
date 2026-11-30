@@ -1595,7 +1595,11 @@ fn settle_inner(runtime: Option<&str>, await_reply: bool) -> crate::Result<()> {
     if failure.is_none() && unseen.is_none() {
         let settled = settle_event(runtime, await_reply, payload.as_deref(), ev, rt);
         if !await_reply && let Some(line) = capture_recovery_line(rt, &settled) {
-            println!("{}", serde_json::json!({ "systemMessage": line }));
+            if rt == "antigravity-cli" {
+                eprintln!("{line}");
+            } else {
+                println!("{}", serde_json::json!({ "systemMessage": line }));
+            }
         }
         return settled.map(|_| ());
     }

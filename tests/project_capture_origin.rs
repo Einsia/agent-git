@@ -8,10 +8,9 @@
 
 #[path = "support/lab_env.rs"]
 mod lab_env;
-#[path = "support/stop_requests.rs"]
-mod stop_requests;
 
 use lab_env::LabEnv;
+use sha2::{Digest as _, Sha256};
 use std::process::Command;
 use std::{fs, io::Write as _};
 
@@ -275,22 +274,22 @@ fn agy_continues_the_original_tool_conversation_and_settles_the_resumed_turn_onc
     assert!(evidence.ends_with("1: amber"));
     assert_eq!(converted.matches("1: amber").count(), 1);
     lab.run(&["init", "qa"]);
-    lab.run(&[
-        "import",
-        CAPTURED,
-        "--from",
-        "agy",
-        "--into",
-        "me/qa@marker",
-        "--independent",
-        "--project-capture",
-    ]);
-    let resumed = lab.run(&["resume", "me/qa@marker", "--as", "agy", "--no-launch"]);
-    assert!(
-        resumed.contains(&format!("agy --conversation {CAPTURED}")),
-        "{resumed}"
-    );
-    fs::write(&path, fixture).unwrap();
+    let repo = agit::domain::repo::Repo::open(lab.agit_home.join("repos/me/qa")).unwrap();
+    let identity = agit::hub::identity::RemoteIdentity::new(HUB, IMPORTED).unwrap();
+    agit::hub::identity::pin(&repo, &identity).unwrap();
+    let root = lab.work.canonicalize().unwrap();
+    let key = hex::encode(Sha256::digest(root.to_string_lossy().as_bytes()));
+    let projects = lab.agit_home.join("projects");
+    fs::create_dir_all(&projects).unwrap();
+    fs::write(
+        projects.join(format!("{}.json", &key[..24])),
+        serde_json::json!({
+            "root": root, "repository": "me/qa", "identity": identity, "account": "me",
+            "enabled": true, "auto_upload": true, "history": "none", "excluded": []
+        })
+        .to_string(),
+    )
+    .unwrap();
     let mut payload: serde_json::Value =
         serde_json::from_str(include_str!("fixtures/agy-1.5.20-stop.json")).unwrap();
     for field in ["artifactDirectoryPath", "transcriptPath"] {
@@ -311,29 +310,43 @@ fn agy_continues_the_original_tool_conversation_and_settles_the_resumed_turn_onc
     let stop = |payload: &serde_json::Value| {
         let mut child = lab
             .command()
+            .env("AGIT_TEST_CAPTURE_SPAWN_FAIL", "1")
             .args(["hooks", "settle", "--runtime", "antigravity-cli"])
             .stdin(std::process::Stdio::piped())
             .spawn()
             .unwrap();
         serde_json::to_writer(child.stdin.take().unwrap(), payload).unwrap();
         assert!(child.wait().unwrap().success());
-        stop_requests::finish(
-            &mut lab.command(),
-            &lab.agit_home,
-            "antigravity-cli",
-            CAPTURED,
-        );
+        lab.run(&["project", "recover", "."]);
     };
+    stop(&payload);
+    let status: serde_json::Value = serde_json::from_str(&lab.run(&["status", "--json"])).unwrap();
+    let item = &status["result"]["value"]["sessions"]["items"][0];
+    assert_eq!(item["session_id"], CAPTURED, "{status}");
+    let branch = item["branch"].as_str().unwrap();
+    assert_eq!(lab.meta_at(branch)["turn"], 1);
+    let resumed = lab.run(&[
+        "resume",
+        &format!("me/qa@{branch}"),
+        "--as",
+        "agy",
+        "--no-launch",
+    ]);
+    assert!(
+        resumed.contains(&format!("agy --conversation {CAPTURED}")),
+        "{resumed}"
+    );
+    fs::write(&path, fixture).unwrap();
     let mut busy = payload.clone();
     busy["fullyIdle"] = false.into();
     stop(&busy);
     let mut wrong_session = payload.clone();
     wrong_session["conversationId"] = IMPORTED.into();
     stop(&wrong_session);
-    assert_eq!(lab.meta_at("marker")["turn"], 1);
+    assert_eq!(lab.meta_at(branch)["turn"], 1);
     stop(&payload);
-    let tip = lab.meta_at("marker");
+    let tip = lab.meta_at(branch);
     stop(&payload);
-    assert_eq!(lab.meta_at("marker"), tip);
+    assert_eq!(lab.meta_at(branch), tip);
     assert_eq!(tip["turn"], 2);
 }
