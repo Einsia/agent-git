@@ -8,7 +8,7 @@ description: Print a materialized session/ref VIEW for a merge agent or tool.
 ## Synopsis
 
 ```bash
-agit view [TARGET] [--json]
+agit view [TARGET] [--json] [--page N]
 ```
 
 ## Options
@@ -17,6 +17,7 @@ agit view [TARGET] [--json]
 |---|---|
 | `[TARGET]` | Branch, tag, session, or `owner/repo@ref`; a bare ref, omitted target, or `@` requires `AGIT_SESSION` |
 | `--json` | Print structured VIEW for scripts, MCP, or merge agents |
+| `--page N` | Read one page of 32 events. Pipes, JSON and MCP start at page one. Advance until a short or empty array. Absolute event and LOG coordinates persist across pages. |
 | `-y/--yes`, `-q/--quiet`, `-C/--directory`, `--no-color` | Common options |
 
 ## Scenario and examples

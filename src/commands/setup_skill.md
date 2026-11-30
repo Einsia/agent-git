@@ -87,7 +87,7 @@ To upload a running conversation, adopt it with `agit import` (`import.md`):
   public; pass `--yes` for a public destination only after the person confirmed it here.
 - Never delete files under `~/.agit/store` or any `*.lock` file. Never rewrite AgentGit history
   with rebase, amend, force-push or `git checkout`.
-- Read only the reference you need; `agit <command> --help` shows exact options.
+- Read one reference or `agit <command> --help`.
 
 ## Pick the command
 
@@ -103,7 +103,7 @@ To upload a running conversation, adopt it with `agit import` (`import.md`):
 | Deliver documents, slides, images, videos | `agit file add`, `commit`, `link` | `file.md` |
 | Publish saved history | `agit push <owner/repo>@<branch> --yes` (`--dry-run` to preview) | `push.md` |
 | Take an upload down | rotate exposed secrets, withdraw on its Hub page | `push.md` |
-| Find how something was done before | `agit search "<words>" --scope org --json` | `search.md` |
+| Recall prior work | `agit search --scope org --json` then `agit show <ref>#n`. Read all only on request. | `search.md` |
 | Sign in | `agit login --json` | `login.md` |
 | Invite an existing account to an organization | `agit org invite <org> --user <username>` | `org.md` |
 | Use another project folder in Hub Workspaces or Feishu RC | Start a new conversation and choose the folder | `rc.md` |

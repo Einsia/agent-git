@@ -24,6 +24,9 @@ pub struct Args {
     /// Machine-readable output.
     #[arg(long)]
     pub json: bool,
+    /// One-based page of 32 VIEW events. Pipes and JSON default to page one.
+    #[arg(long)]
+    pub page: Option<std::num::NonZeroUsize>,
 }
 
 #[derive(Serialize)]
@@ -142,17 +145,32 @@ pub fn run(args: Args) -> CmdResult {
     )
     .content;
 
-    let items: Vec<Item> = view
+    let count = view.lines().count();
+    let paged = args.page.is_some() || args.json || !ui::is_tty();
+    let page = args.page.unwrap_or(std::num::NonZeroUsize::MIN).get();
+    let start = (page - 1).saturating_mul(32);
+    let mut items = Vec::new();
+    for (index, (line, local)) in view
         .split_inclusive('\n')
         .zip(local_view.split_inclusive('\n'))
         .enumerate()
-        .map(|(i, (line, local))| {
-            let log_index = take_log_occurrence(&mut log_positions, line)?;
-            let mut item = item_of(i, local, &snap.session, log_index);
-            item.bytes = line.len();
-            Ok(item)
+        .take(if paged {
+            start.saturating_add(32)
+        } else {
+            usize::MAX
         })
-        .collect::<crate::Result<_>>()?;
+    {
+        let position = take_log_occurrence(&mut log_positions, line)?;
+        if index < start {
+            continue;
+        }
+        let mut item = item_of(index, local, &snap.session, position);
+        item.bytes = line.len();
+        item.kind = ui::truncate(&ui::printable(&item.kind), 60);
+        item.source = ui::truncate(&ui::printable(&item.source), 60);
+        item.excerpt = ui::printable(&item.excerpt);
+        items.push(item);
+    }
 
     if args.json {
         println!("{}", serde_json::to_string_pretty(&items)?);
@@ -180,7 +198,7 @@ pub fn run(args: Args) -> CmdResult {
                 .as_deref()
                 .or(default_ref.as_deref())
                 .unwrap_or("@"),
-            items.len()
+            count
         ))
     );
     for it in &items {
@@ -192,6 +210,9 @@ pub fn run(args: Args) -> CmdResult {
             "  {:>4} {:>8} {:<10} {:>7}B {:<22} {}",
             it.index, coord, it.kind, it.bytes, it.source, it.excerpt
         );
+    }
+    if paged && start.saturating_add(32) < count {
+        ui::hint(&format!("continue with --page {}", page + 1));
     }
     Ok(ExitCode::Ok)
 }

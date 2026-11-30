@@ -16,6 +16,9 @@ use crate::domain::store::Store;
 use crate::domain::transcript;
 use crate::{ExitCode, adapter, ui};
 use clap::Args as ClapArgs;
+use std::num::NonZeroUsize;
+
+mod directory;
 
 #[derive(ClapArgs)]
 pub struct Args {
@@ -38,6 +41,14 @@ pub struct Args {
     /// Keep canonical placeholders; emit native JSONL or the selected file without display formatting.
     #[arg(long, conflicts_with = "max_chars")]
     pub raw: bool,
+
+    /// Read all rendered messages explicitly.
+    #[arg(long, conflicts_with_all = ["raw", "tui"])]
+    pub all: bool,
+
+    /// One-based directory page, or rendered text page with --all.
+    #[arg(long, conflicts_with_all = ["raw", "tui"])]
+    pub page: Option<NonZeroUsize>,
 
     /// Max chars per message
     #[arg(long, default_value = "2000", value_name = "chars")]
@@ -248,8 +259,7 @@ pub fn run(args: Args) -> CmdResult {
         }
     };
     if args.raw {
-        print!("{}", content.text);
-        return Ok(ExitCode::Ok);
+        return Ok(print_raw(&content.text));
     }
     let parsed = if content.from_repo {
         transcript::display::parse(&content.text)
@@ -335,7 +345,25 @@ pub fn run(args: Args) -> CmdResult {
             meta::sha_from_id(version.as_deref()?)?,
         )
     });
-    render_session(&parsed, &kv, args.max_chars, web.as_deref());
+    let point = content
+        .header
+        .as_ref()
+        .and_then(|(_, version)| meta::sha_from_id(version.as_deref()?));
+    let slug = args
+        .agent
+        .as_deref()
+        .or_else(|| selected_context.as_ref().map(|ctx| ctx.repo.as_str()));
+    let saved = repo
+        .as_ref()
+        .zip(point)
+        .zip(slug)
+        .map(|((repo, sha), slug)| directory::Saved {
+            repo,
+            sha,
+            slug,
+            canonical: &content.text,
+        });
+    render_session(&parsed, &kv, &args, web.as_deref(), saved)?;
     Ok(ExitCode::Ok)
 }
 
@@ -529,9 +557,21 @@ fn append_saved_metadata(
 fn render_session(
     parsed: &adapter::Session,
     rows: &[(&str, String)],
-    max_chars: usize,
+    args: &Args,
     web: Option<&str>,
-) {
+    saved: Option<directory::Saved<'_>>,
+) -> crate::Result<()> {
+    let index = !args.all && (!ui::is_tty() || args.page.is_some());
+    let bounded_rows;
+    let rows = if index {
+        bounded_rows = rows
+            .iter()
+            .map(|(key, value)| (*key, ui::printable(value)))
+            .collect::<Vec<_>>();
+        &bounded_rows
+    } else {
+        rows
+    };
     print!("{}", ui::table::key_values(rows));
     let counts = parsed.counts();
     if counts.dropped > 0 {
@@ -543,11 +583,34 @@ fn render_session(
             ))
         );
     }
-    ui::section("conversation");
-    print!("{}", ui::transcript::render_transcript(parsed, max_chars));
-    if let Some(url) = web {
-        println!("\n{}", ui::dim(&format!("web: {url}")));
+    if index {
+        directory::print(parsed, args.page.unwrap_or(NonZeroUsize::MIN).get(), saved)?;
+    } else {
+        ui::section("conversation");
+        let text = ui::transcript::render_transcript(parsed, args.max_chars);
+        if args.all {
+            let page = args.page.unwrap_or(NonZeroUsize::MIN).get();
+            let boundary = |index: usize| {
+                let mut offset = index.saturating_mul(BODY_BYTES - 3).min(text.len());
+                while !text.is_char_boundary(offset) {
+                    offset -= 1;
+                }
+                offset
+            };
+            let start = boundary(page - 1);
+            let end = boundary(page);
+            print!("{}", &text[start..end]);
+            if end < text.len() {
+                ui::hint(&format!("continue with --all --page {}", page + 1));
+            }
+        } else {
+            print!("{text}");
+        }
     }
+    if let Some(url) = web {
+        println!("\n{}", ui::dim(&format!("web: {}", ui::printable(url))));
+    }
+    Ok(())
 }
 
 /// Sessions adopted in the local store, ordered by most recent activity.
@@ -663,6 +726,10 @@ fn show_ref(t: &str, args: &Args, use_tui: bool) -> Option<ExitCode> {
         ui::error("show does not support turn ranges; select a complete turn with <ref>#<turn>.");
         return Some(ExitCode::Usage);
     }
+    if args.page.is_some() && !matches!(spec.tail, refs::Tail::None | refs::Tail::Tilde(_)) {
+        ui::error("--page selects a session point. Omit it for a turn, event or file.");
+        return Some(ExitCode::Usage);
+    }
     if args.log_only && matches!(spec.tail, refs::Tail::Event { .. } | refs::Tail::Path(_)) {
         ui::error(
             "--log-only selects conversation history; it cannot select an event or file path.",
@@ -753,6 +820,9 @@ fn show_ref(t: &str, args: &Args, use_tui: bool) -> Option<ExitCode> {
                 ui::error("that line is not a valid envelope.");
                 return Some(ExitCode::Precondition);
             };
+            if args.raw {
+                return Some(print_raw(&format!("{}\n", env.content)));
+            }
             println!("{}", env.content);
             return Some(ExitCode::Ok);
         }
@@ -787,6 +857,9 @@ fn show_ref(t: &str, args: &Args, use_tui: bool) -> Option<ExitCode> {
                     )
                     .content
                 };
+                if args.raw {
+                    return Some(print_raw(&text));
+                }
                 print!("{text}");
                 return Some(ExitCode::Ok);
             }
@@ -839,7 +912,8 @@ fn show_ref(t: &str, args: &Args, use_tui: bool) -> Option<ExitCode> {
     if args.raw {
         return Some(print_native(&env));
     }
-    let env = match local_display_envelopes(&repo, &env) {
+    let canonical = env;
+    let env = match local_display_envelopes(&repo, &canonical) {
         Ok(text) => text,
         Err(error) => {
             ui::error(&format!("cannot restore local display: {error:#}"));
@@ -861,7 +935,13 @@ fn show_ref(t: &str, args: &Args, use_tui: bool) -> Option<ExitCode> {
             source,
         )],
     );
-    Some(match render_saved_point(&repo, &resolved.sha, &env, args) {
+    let saved = directory::Saved {
+        repo: &repo,
+        sha: &resolved.sha,
+        slug: &slug,
+        canonical: &canonical,
+    };
+    Some(match render_saved_point(saved, &env, args) {
         Ok(()) => ExitCode::Ok,
         Err(error) => {
             ui::error(&format!("cannot render saved transcript: {error:#}"));
@@ -879,7 +959,13 @@ fn local_display_envelopes(repo: &Repo, envelopes: &str) -> crate::Result<String
     .content)
 }
 
-fn render_saved_point(repo: &Repo, sha: &str, envelopes: &str, args: &Args) -> crate::Result<()> {
+fn render_saved_point(
+    saved: directory::Saved<'_>,
+    envelopes: &str,
+    args: &Args,
+) -> crate::Result<()> {
+    let repo = saved.repo;
+    let sha = saved.sha;
     let parsed = transcript::display::parse(envelopes)?;
     let mut snapshot = meta::read_at_ref_result(repo, sha)?
         .ok_or_else(|| anyhow::anyhow!("this point has no session metadata"))?;
@@ -924,17 +1010,26 @@ fn render_saved_point(repo: &Repo, sha: &str, envelopes: &str, args: &Args) -> c
     append_saved_metadata(&mut rows, &snapshot, Some(&version));
     rows.push(("file", format!("{sha}:{}", sequence_file(args.log_only))));
     let web = web_url(repo, &snapshot.session, sha);
-    render_session(&parsed, &rows, args.max_chars, web.as_deref());
-    Ok(())
+    render_session(&parsed, &rows, args, web.as_deref(), Some(saved))
+}
+
+const BODY_BYTES: usize = 64 * 1024;
+
+fn print_raw(text: &str) -> ExitCode {
+    if text.len() > BODY_BYTES {
+        ui::error(
+            "raw selection exceeds 65536 bytes. Select ref#n.k or export the selected history to a file.",
+        );
+        return ExitCode::Precondition;
+    }
+    print!("{text}");
+    ExitCode::Ok
 }
 
 /// Raw output retains every selected native value in order, without rendering or wrapper fields.
 fn print_native(envelopes: &str) -> ExitCode {
     match transcript::unwrap_strict(envelopes) {
-        Ok(text) => {
-            print!("{text}");
-            ExitCode::Ok
-        }
+        Ok(text) => print_raw(&text),
         Err(error) => {
             ui::error(&format!("cannot read native JSONL: {error:#}"));
             ExitCode::Precondition

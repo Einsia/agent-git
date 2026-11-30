@@ -146,6 +146,58 @@ fn repository_show_never_widens_a_reverted_view_to_the_log() {
     assert!(lab.ok(&["show", "me/qa@work#2"]).contains("HIDDEN-TURN"));
 }
 
+#[test]
+fn long_session_cli_and_mcp_directories_bound_context_and_link_to_visible_turns() {
+    use std::io::Write;
+    use std::process::Stdio;
+    let extra = (4..=256).flat_map(|turn| [
+        json!({"type":"user","sessionId":SID,"uuid":format!("long-{turn}"),"message":{"role":"user","content":format!("prompt-{turn} {}", "reading ".repeat(32))}}),
+        json!({"type":"assistant","sessionId":SID,"uuid":format!("reply-{turn}"),"message":{"role":"assistant","content":[{"type":"text","text":format!("body-{turn} {}", "detail ".repeat(64))}]}}),
+    ]).collect();
+    let lab = Lab::with_records(extra);
+    let index = lab.ok(&["show", "me/qa@work"]);
+    let mut server = lab
+        .command()
+        .arg("mcp")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    writeln!(server.stdin.take().unwrap(), "{}", json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"show","arguments":{"ref":"me/qa@work"}}})).unwrap();
+    let output = server.wait_with_output().unwrap();
+    assert!(output.status.success());
+    let reply: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    for body in [
+        &index,
+        reply["result"]["content"][0]["text"].as_str().unwrap(),
+    ] {
+        assert!(body.len() < 8192 && body.contains("--page 2") && !body.contains("body-"));
+        let target = body
+            .lines()
+            .find(|line| line.contains("VISIBLE-LAST"))
+            .unwrap()
+            .split_whitespace()
+            .next()
+            .unwrap();
+        assert!(target.ends_with("#3"));
+        assert!(lab.ok(&["show", target]).contains("answer 2"));
+    }
+    assert!(
+        lab.ok(&["show", "me/qa@work", "--page", "16"])
+            .contains("prompt-256")
+    );
+    assert!(
+        lab.ok(&["show", "me/qa@work", "--all", "--page", "3"])
+            .contains("body-256")
+    );
+    let raw = lab
+        .command()
+        .args(["show", "me/qa@work", "--raw"])
+        .output()
+        .unwrap();
+    assert!(!raw.status.success() && raw.stdout.is_empty());
+}
+
 /// An unreadable saved VIEW is refused even when the full LOG remains readable.
 #[test]
 fn repository_show_refuses_a_corrupt_view() {
@@ -616,6 +668,8 @@ fn mixed_saved_sources_render_in_order_and_raw_retains_native_values() {
         vec!["show", "me/qa@work#4"],
         vec!["show", "me/qa@work", "--log-only"],
     ] {
+        let mut args = args;
+        args.push("--all");
         let text = lab.ok(&args);
         let ordered = [
             "MIXED-CLAUDE",
