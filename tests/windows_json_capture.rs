@@ -139,10 +139,10 @@ impl Lab {
                 "uuid":"synthetic-user", "message":{"role":"user", "content":"SYNTHETIC-QUESTION λ 🧪 文本"}}),
             json!({"type":"assistant", "sessionId":SID, "cwd":self.work,
                 "uuid":"synthetic-assistant", "message":{"role":"assistant",
-                    "content":"SYNTHETIC-ANSWER λ 🧪 文本\n".repeat(4096)}}),
+                    "content":"SYNTHETIC-ANSWER λ 🧪 文本\n".repeat(1024)}}),
         ];
         let native: String = records.iter().map(|record| format!("{record}\n")).collect();
-        assert!(native.len() > 64 * 1024);
+        assert!((16 * 1024 + 1..=64 * 1024).contains(&native.len()));
         fs::write(project.join(format!("{SID}.jsonl")), native).unwrap();
         for args in [
             vec!["--json", "init", "qa", "--no-bind"],
