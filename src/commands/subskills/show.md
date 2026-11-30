@@ -18,7 +18,14 @@ silently. File lines, file paths, and individual events require line output; com
 those selectors with an active `--tui` request exits with `Usage` (2).
 Turn ranges are unsupported in either mode; select a complete turn with `<ref>#<turn>`.
 
-Repository session selections render the saved VIEW, including when selected through `--agent`.
+For history questions, search first and read the relevant `ref#n`. Pipes, JSON and MCP list
+up to 16 visible prompts per page, each with a single-line summary of up to 96 characters.
+Saved turn links include the frozen commit. Live or unattributed prompts have only a local
+position. `--page N` selects another directory page. Direct terminal output and `--tui`
+keep the conversation reader. Use `--all` only when the user explicitly asks for all
+messages. Its rendered body is paged in 64 KiB slices with `--all --page N`.
+
+Repository session selections read the saved VIEW, including when selected through `--agent`.
 Add `--log-only` to render the complete saved LOG, including events removed from VIEW.
 The selected point stays frozen; a missing or corrupt LOG is an error. This mode can read an
 intact LOG even when the saved VIEW is corrupt. A complete turn selector still shows only that
@@ -45,6 +52,9 @@ Raw output rejects an explicit `--max-chars` and an active TUI. Automation that 
 TUI can still use raw output. Global `--json` retains the unified CLI envelope and exposes
 native values through its existing JSON/JSONL result representation; it is not raw stdout.
 File-line points have no native transcript and reject `--raw`.
+Raw selections exceeding 65536 bytes fail before printing evidence. Select a turn or event,
+or write the complete saved selection with `agit export <ref> --view-only -o <file>`.
+For an explicit LOG export, omit `--view-only`.
 
 An explicit file-line ref such as `agit show owner/repo@main` prints that point's top-level tree
 and recent commits. Use `agit show owner/repo@main:README.md` to read a selected file verbatim.

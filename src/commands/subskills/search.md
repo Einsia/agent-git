@@ -62,6 +62,11 @@ a filter. A summary hit is secondhand; an outcome is a heuristic. Open the hit's
 session and relevant event before reusing a solution. Visibility is enforced by
 the Hub before counting; private content you cannot read is excluded.
 
+Search first, then read the relevant saved turn with `agit show <ref>#n`. When a hit
+only supplies a session or commit and an event line, use the directory at that point
+to find the turn. The hit's line number and the turn ordinal are different coordinates.
+Read the full conversation only when the user explicitly requests it.
+
 `--author`, `--since`, and `--before` apply only to session searches. Author is
 recorded Git metadata, not an authenticated Hub account and not the repo owner.
 Time means when the selected version was last saved (Git committer time), not

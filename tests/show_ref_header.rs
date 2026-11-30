@@ -520,7 +520,7 @@ fn historic_headers_and_links_do_not_follow_a_newer_branch_tip() {
         assert!(text.contains(&format!("?ref={}", fixture.sha)), "{text}");
         assert!(!text.contains(&format!("?ref={newer}")), "{text}");
     }
-    let text = fixture.success(&["show", "alice/headers@selected"]);
+    let text = fixture.success(&["show", "alice/headers@selected", "--all"]);
     assert!(
         text.contains(replacement) && text.contains("codex") && text.contains("NEWER-CONTENT"),
         "{text}"

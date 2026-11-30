@@ -21,6 +21,10 @@ After `agit setup --mcp`, Codex/Claude or another client can launch it. For inte
 
 ## Agent calls
 
+Search first, then call `show` with the relevant `ref#n`. A whole-session `show` lists
+16 prompt summaries per page. `view` lists 32 event excerpts per page. Both accept a
+one-based `page`. Read a whole transcript only at the user's explicit request.
+
 The `search` tool accepts `query` and/or `queries`, plus shared `repo`, `owner`,
 `runtime`, `scopes`, `tool`, `path`, `type`, `sort`, `page`, and `limit` fields.
 Filter-only requests are valid. A batch contains up to 16 queries and runs at

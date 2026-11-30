@@ -59,8 +59,8 @@ fn handle(req: &serde_json::Value) -> Option<String> {
                 "tools": [
                     {"name":"activity","description":"Read a person's submitted user and assistant conversation text by Hub username/account ID or legacy Git author and the time each message was sent. Results are contributions (one per saved commit, oldest first) holding their new messages, each with sent_at; tools and repeated cumulative history are excluded. sent_at is the time the runtime recorded, or the save time when it recorded none; encrypted projections are selected by accepted publication time. Fetch and query locally when cloned, otherwise query the Hub. Follow next_cursor while has_more, even after an empty page. incomplete covers every page so far; reasons counts what could not be read; warnings such as author_not_found do not affect completeness.","inputSchema":{"type":"object","properties":{"repo":{"type":"string"},"author":{"type":"string"},"since":{"type":"string"},"before":{"type":"string"},"session":{"type":"string"},"cursor":{"type":"string"},"limit":{"type":"integer","minimum":1,"maximum":crate::domain::activity::MAX_LIMIT},"assistant":{"type":"string","enum":["all","last"],"description":"all (default) or last: only the final assistant message before each user message"}},"required":["repo","author","since","before"],"additionalProperties":false}},
                     {"name": "search", "description": "Search readable AgentGit history. Use query for one search, or queries for an ordered batch (up to 16, four in flight). Shared filters: repo (owner/name), owner, author (saved Git author name/email), since (inclusive UTC saved time), before (exclusive UTC saved time), runtime, scopes (prompt/reply/tool/output/edit/summary), tool, path. Queries also accept quoted phrases, -exclude and qualifiers such as turns:>20. Inspect incomplete and unknown before concluding no work exists. Scope identifies the evidence; secondhand means a compact summary. Outcome/confidence are heuristics: open a hit before relying on it. Pagination includes page, per and has_more. scope restricts sessions or agents to mine (personally owned repositories), org (readable repositories in current membership organizations), public, or one owner/repo; every remote search requires login. local=true searches saved local session history without HTTP or native transcript access; it keeps the login precondition and refuses scope, here and unsupported Hub-only filters/types before scanning.", "inputSchema": {"type":"object","properties":{"local":{"type":"boolean"},"query":{"type":"string"},"queries":{"type":"array","items":{"type":"string"},"minItems":1,"maxItems":16},"type":{"type":"string","enum":["sessions","agents","prs","people"]},"sort":{"type":"string","enum":["best","recent","turns"]},"limit":{"type":"integer","minimum":1,"maximum":super::search::MAX_LIMIT},"page":{"type":"integer","minimum":1},"scope":{"type":"string","description":"mine, org, public, or owner/repo; sessions and agents only"},"here":{"type":"boolean","description":"Restrict sessions to the current code Git repository exact origin; requires a supporting Hub."},"repo":{"type":"string"},"owner":{"type":"string"},"author":{"type":"string"},"since":{"type":"string"},"before":{"type":"string"},"runtime":{"type":"string"},"scopes":{"type":"array","items":{"type":"string","enum":["prompt","reply","tool","output","edit","summary"]}},"tool":{"type":"string"},"path":{"type":"string"}},"additionalProperties":false}},
-                    {"name": "show", "description": "Read part of a session (ref, ref#n, ref#n.k)", "inputSchema": {"type":"object","properties":{"ref":{"type":"string"}}}},
-                    {"name": "view", "description": "the ordered composition of a VIEW (plumbing)", "inputSchema": {"type":"object","properties":{"ref":{"type":"string"}}}},
+                    {"name": "show", "description": "Search first, then read ref#n or ref#n.k. A session ref lists 16 prompt summaries per page.", "inputSchema": {"type":"object","properties":{"ref":{"type":"string"},"page":{"type":"integer","minimum":1}},"additionalProperties":false}},
+                    {"name": "view", "description": "Read 32 ordered VIEW event excerpts per page. Advance page until a short page.", "inputSchema": {"type":"object","properties":{"ref":{"type":"string"},"page":{"type":"integer","minimum":1}},"additionalProperties":false}},
                     {"name": "status", "description": "who am I + sync status", "inputSchema": {"type":"object","properties":{}}},
                     {"name": "commit", "description": "Settle a saved session's completed turns. target (owner/repo@branch) selects it; omitted, only this server's AGIT_SESSION selects it. Without either, nothing is settled and the error names the saved target of the runtime session this server's environment names, to pass as target once you have confirmed it is this conversation.", "inputSchema": {"type":"object","properties":{"target":{"type":"string","description":"owner/repo@branch"},"milestone":{"type":"string"}}}},
                     {"name": "rc_status", "description": "Is this machine connected to a hub, and what sessions is the daemon supervising? Use it to find out whether you are being watched remotely.", "inputSchema": {"type":"object","properties":{}}},
@@ -244,16 +244,26 @@ fn call_tool(name: &str, args: &serde_json::Value) -> ToolOutput {
             }
             Err(error) => return ToolOutput::error(format!("invalid search arguments: {error}")),
         },
-        "show" => {
-            cmd.arg("show");
-            if let Some(r) = args.get("ref").and_then(|v| v.as_str()) {
-                cmd.arg("--").arg(r);
+        "show" | "view" => {
+            #[derive(serde::Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Selection {
+                #[serde(rename = "ref")]
+                target: Option<String>,
+                page: Option<std::num::NonZeroUsize>,
             }
-        }
-        "view" => {
-            cmd.arg("view");
-            if let Some(r) = args.get("ref").and_then(|v| v.as_str()) {
-                cmd.arg("--").arg(r);
+            let selection = match serde_json::from_value::<Selection>(args.clone()) {
+                Ok(selection) => selection,
+                Err(error) => {
+                    return ToolOutput::error(format!("invalid {name} arguments: {error}"));
+                }
+            };
+            cmd.arg(name);
+            if let Some(page) = selection.page {
+                cmd.arg("--page").arg(page.to_string());
+            }
+            if let Some(target) = selection.target {
+                cmd.arg("--").arg(target);
             }
         }
         "status" => {
@@ -284,6 +294,11 @@ fn call_tool(name: &str, args: &serde_json::Value) -> ToolOutput {
         Ok(o) => {
             let stdout = String::from_utf8_lossy(&o.stdout);
             let stderr = String::from_utf8_lossy(&o.stderr);
+            if name == "show" && stdout.len().saturating_add(stderr.len()) > 64 * 1024 {
+                return ToolOutput::error(
+                    "Selected output exceeds 65536 bytes. Use search or select one event with ref#n.k.",
+                );
+            }
             if o.status.success() {
                 ToolOutput {
                     text: mcp_result(name, &stdout),
