@@ -8,6 +8,13 @@ its [GitHub Release](https://github.com/Einsia/agent-git/releases), and the
 
 ## [Unreleased]
 
+## [0.2.67] - 2026-11-30
+
+### Fixed
+
+- OpenCode V2 sessions now save automatically when each execution ends. Streaming replies
+  are recorded once they finish, so later turns can append to the same saved session.
+
 ## [0.2.66] - 2026-11-29
 
 ### Fixed
