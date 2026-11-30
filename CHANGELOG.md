@@ -8,6 +8,13 @@ its [GitHub Release](https://github.com/Einsia/agent-git/releases), and the
 
 ## [Unreleased]
 
+## [0.2.68] - 2026-11-30
+
+### Changed
+
+- Piping `agit show` or using the MCP `show` tool now returns a paged turn directory by default.
+  Use `ref#n` to read a specific turn or `agit show --all` to page through the conversation.
+
 ## [0.2.67] - 2026-11-30
 
 ### Fixed
