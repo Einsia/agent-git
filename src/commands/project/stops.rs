@@ -412,7 +412,7 @@ impl Intent {
             crate::commands::commit::QueuedInputUnavailable
         );
         ensure!(
-            verify_identity(&claim, &pending.cwd, frozen)?
+            verify_identity(&claim, &pending.cwd, &path, frozen)?
                 == self.parents.first().map(|parent| parent.session.clone()),
             "project Stop retained parent differs from its authority"
         );
@@ -556,7 +556,12 @@ impl crate::commands::import::ProjectStopAdoption for AdoptionAttempt<'_> {
     }
 }
 
-fn verify_identity(claim: &link::Link, cwd: &Path, bytes: &[u8]) -> Result<Option<String>> {
+fn verify_identity(
+    claim: &link::Link,
+    cwd: &Path,
+    source: &Path,
+    bytes: &[u8],
+) -> Result<Option<String>> {
     ensure!(
         claim.native_binding.is_none(),
         "protected native claims cannot use project first adoption"
@@ -586,7 +591,8 @@ fn verify_identity(claim: &link::Link, cwd: &Path, bytes: &[u8]) -> Result<Optio
         );
         return parent_id(&header);
     } else {
-        let parsed = adapter::get(&claim.source)?.parse(std::str::from_utf8(bytes)?)?;
+        let parsed =
+            adapter::get(&claim.source)?.parse_observed_at(source, std::str::from_utf8(bytes)?)?;
         ensure!(
             parsed.id == claim.session_id
                 && parsed
@@ -649,7 +655,7 @@ pub(super) fn enqueue(project: &Project, candidate: &Candidate) -> Result<()> {
         "project Stop selected directory differs from its claim"
     );
     ensure!(
-        verify_identity(&descriptor, &candidate.cwd, &bytes)?
+        verify_identity(&descriptor, &candidate.cwd, &pending.source_path, &bytes)?
             == intent.parents.first().map(|parent| parent.session.clone()),
         "project Stop native parent changed during observation"
     );

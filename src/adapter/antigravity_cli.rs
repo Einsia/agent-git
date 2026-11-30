@@ -58,7 +58,10 @@ fn checked_file(path: &Path) -> bool {
 
 pub(crate) fn path_id(path: &Path) -> Option<&str> {
     let id = path.ancestors().nth(3)?.file_name()?.to_str()?;
-    (transcript_path(id)?.as_path() == path).then_some(id)
+    let expected = transcript_path(id)?;
+    (path == expected
+        || (checked_file(&expected) && expected.canonicalize().ok().as_deref() == Some(path)))
+    .then_some(id)
 }
 
 #[cfg(feature = "cli")]
@@ -419,8 +422,8 @@ impl Adapter for AntigravityCli {
         Ok(session)
     }
 
-    fn parse_at(&self, path: &Path) -> Result<Session> {
-        let mut session = self.parse(&std::fs::read_to_string(path)?)?;
+    fn parse_observed_at(&self, path: &Path, text: &str) -> Result<Session> {
+        let mut session = self.parse(text)?;
         if let Some(id) = path_id(path) {
             session.id = id.to_owned();
             session.cwd = recorded_workspace(id);
