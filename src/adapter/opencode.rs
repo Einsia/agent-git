@@ -386,6 +386,35 @@ pub(crate) mod status_snapshot;
 /// The canonical kind of a `session_message` row.
 pub(crate) const PROJECTED: &str = "session_message";
 
+#[cfg(feature = "cli")]
+pub(crate) fn records_execution_ends(text: &str, session: &Session) -> bool {
+    if session
+        .events
+        .iter()
+        .any(|event| event.kind == EventKind::TurnEnd)
+    {
+        return true;
+    }
+    #[derive(serde::Deserialize)]
+    struct Header<'a> {
+        kind: &'a str,
+        version: Option<&'a str>,
+    }
+    let mut records = text.lines().filter(|line| !line.trim().is_empty());
+    let mut next = || serde_json::from_str::<Header>(records.next()?).ok();
+    let Some(first) = next() else { return false };
+    match first.kind {
+        "opencode.meta" => {
+            first
+                .version
+                .is_some_and(|version| version.starts_with("2."))
+                && next().is_some_and(|row| row.kind == PROJECTED)
+        }
+        PROJECTED => true,
+        _ => false,
+    }
+}
+
 /// The canonical sort tag of a `session_message` row: after messages and parts, then by `seq`.
 const PROJECTED_ORDER: u8 = 2;
 
@@ -1137,6 +1166,16 @@ fn projected_events(v: &serde_json::Value, lineno: usize) -> Vec<Event> {
             }
         }
         // A command the user ran directly: a tool call whose input is the command line.
+        "idle"
+            if matches!(
+                data["outcome"].as_str(),
+                Some("succeeded" | "failed" | "interrupted")
+            ) =>
+        {
+            let mut end = other_event(at(None));
+            end.kind = EventKind::TurnEnd;
+            events.push(end);
+        }
         "shell" => events.push(Event {
             kind: EventKind::ToolUse,
             text: Some("shell".into()),

@@ -1128,7 +1128,7 @@ fn opencode_plugin_check() -> Option<(String, Check)> {
     let row = match opencode_plugin_state(&path, &super::setup::exe_str()) {
         OpencodePlugin::Current => Check::Ok(path.display().to_string()),
         OpencodePlugin::Older => Check::Warn(format!(
-            "{} is from another agit, so OpenCode may not reach this one when a turn ends. {install}",
+            "{} differs from the plugin this agit installs. {install}",
             path.display()
         )),
         OpencodePlugin::Absent => Check::Warn(format!(
