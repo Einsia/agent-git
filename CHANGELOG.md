@@ -8,6 +8,14 @@ its [GitHub Release](https://github.com/Einsia/agent-git/releases), and the
 
 ## [Unreleased]
 
+## [0.2.70] - 2026-12-01
+
+### Fixed
+
+- `agit import --onto` can continue an older Codex archive from a fork with a different
+  session ID when its history matches the published records in order. For large imports,
+  use `--max-executions` to save complete executions in batches and resume on the same branch.
+
 ## [0.2.69] - 2026-12-01
 
 ### Added
