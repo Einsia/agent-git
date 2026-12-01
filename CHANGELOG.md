@@ -8,6 +8,19 @@ its [GitHub Release](https://github.com/Einsia/agent-git/releases), and the
 
 ## [Unreleased]
 
+## [0.2.69] - 2026-12-01
+
+### Added
+
+- AGit now saves Antigravity CLI turns and tool calls from folders where automatic capture is enabled.
+  Use `agit resume --as agy` on the same machine to continue the original conversation.
+
+### Fixed
+
+- Completed Antigravity CLI turns are saved even when the Stop hook reports the full transcript path.
+- In folders with automatic capture enabled, the first completed turn of a new Antigravity CLI
+  conversation now creates its branch and uploads it without a manual save.
+
 ## [0.2.68] - 2026-11-30
 
 ### Changed
