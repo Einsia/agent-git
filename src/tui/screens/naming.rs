@@ -58,6 +58,7 @@ impl ImportChoice {
             onto: None,
             propose_lineage: false,
             independent: false,
+            max_executions: None,
             privacy: false,
             milestone: None,
             milestone_turn: None,

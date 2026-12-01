@@ -46,6 +46,7 @@
 pub(crate) mod archive;
 mod continuation;
 mod large_codex;
+pub(super) use large_codex::CheckpointedImport;
 mod native;
 
 use super::CmdResult;
@@ -393,6 +394,7 @@ fn run_inner(args: Args) -> CmdResult {
         native_completions: Vec::new(),
         stop_receipt: None,
         historical: false,
+        codex_import: Default::default(),
         message: args.message,
         paths: args.paths,
         quiet,
@@ -830,6 +832,7 @@ fn settle_link_request(
         native_completions: Vec::new(),
         stop_receipt,
         historical: false,
+        codex_import: Default::default(),
         message: None,
         paths: Vec::new(),
         quiet: true,
@@ -1413,6 +1416,7 @@ fn report_multiple_links(slug: &str, branch: &str, links: &[Link]) {
 // ───────────────────── Settlement engine ──────────────────────
 
 struct SettleOpts {
+    codex_import: CodexImport,
     milestone: Option<String>,
     /// The turn that carries `milestone`; `None` is the last turn this settlement lands.
     milestone_turn: Option<u32>,
@@ -1427,6 +1431,12 @@ struct SettleOpts {
     quiet: bool,
     /// The settlement opens a line for a project's capture of the session.
     capture: bool,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub(super) struct CodexImport {
+    pub explicit_base: bool,
+    pub max_executions: Option<usize>,
 }
 
 /// The commit one turn lands.
@@ -2605,11 +2615,15 @@ fn settle_local_telemetry_inner(
         && opts.historical
         && lk.baseline_bytes.is_none()
         && requested.is_none();
+    if opts.codex_import.max_executions.is_some() && !streamable {
+        anyhow::bail!("this claim cannot be imported in bounded Codex executions");
+    }
     if streamable
-        && lk
-            .native_checkpoint
-            .as_ref()
-            .is_some_and(|checkpoint| checkpoint.bytes >= cap)
+        && (opts.codex_import.max_executions.is_some()
+            || lk
+                .native_checkpoint
+                .as_ref()
+                .is_some_and(|saved| saved.bytes >= cap))
     {
         return large_codex::import(store, &repo, branch, lk, owner, &opts);
     }
@@ -2666,7 +2680,7 @@ fn settle_local_telemetry_inner(
                                 | crate::adapter::native_snapshot::Limit::WorkingBytes,
                             ..
                         }
-                    ))
+                    )) | Some(crate::adapter::native_snapshot::Unavailable::Changed)
                 )
             })
         {
@@ -6030,7 +6044,16 @@ pub fn record(store: &Store, lk: Link, agent: &str, owner: &str, author: &str) -
         super::clone::checkout_for_recording(owner, agent)?
     };
     record_at(
-        store, lk, agent, owner, author, &repo_dir, true, None, false,
+        store,
+        lk,
+        agent,
+        owner,
+        author,
+        &repo_dir,
+        true,
+        None,
+        false,
+        Default::default(),
     )
 }
 
@@ -6050,6 +6073,7 @@ pub(super) fn record_at(
     automatic_push: bool,
     milestone: Option<(String, Option<u32>)>,
     capture: bool,
+    codex_import: CodexImport,
 ) -> CmdResult {
     let branch = lk
         .branch
@@ -6067,6 +6091,7 @@ pub(super) fn record_at(
         native_completions: Vec::new(),
         stop_receipt: None,
         historical: true,
+        codex_import,
         message: None,
         paths: vec![],
         quiet: false,
@@ -6315,6 +6340,7 @@ mod tests {
             native_completions: Vec::new(),
             stop_receipt: None,
             historical: false,
+            codex_import: Default::default(),
             message: None,
             paths: vec![],
             quiet: false,
@@ -7656,6 +7682,7 @@ mod tests {
                 onto: None,
                 propose_lineage: false,
                 independent: true,
+                max_executions: None,
                 privacy: false,
                 milestone: None,
                 milestone_turn: None,

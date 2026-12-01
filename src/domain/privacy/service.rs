@@ -28,6 +28,7 @@ pub(crate) enum Budget {
     Live,
     /// Saving, importing, pushing, memory and share or export: seconds, more for more bytes.
     Durable,
+    ImportRecord,
 }
 
 impl Budget {
@@ -36,13 +37,14 @@ impl Budget {
     fn lock_wait(self) -> Duration {
         match self {
             Self::Live => LIVE_LOCK_WAIT,
-            Self::Durable => Duration::ZERO,
+            Self::Durable | Self::ImportRecord => Duration::ZERO,
         }
     }
 
     fn for_input(self, bytes: usize) -> Duration {
         match self {
             Self::Live => LIVE_BUDGET,
+            Self::ImportRecord => DURABLE_CAP,
             Self::Durable => {
                 let mib = u32::try_from(bytes.div_ceil(1024 * 1024)).unwrap_or(u32::MAX);
                 DURABLE_BASE
@@ -619,6 +621,16 @@ pub fn transform(repo: Option<&Path>, text: &str, mode: Mode) -> Outcome {
     transform_with(repo, "", text, mode, Budget::Durable)
 }
 
+pub(crate) fn protect_import_record(repo: &Path, record: &str) -> Outcome {
+    transform_with(
+        Some(repo),
+        "",
+        record,
+        Mode::ProtectJsonl,
+        Budget::ImportRecord,
+    )
+}
+
 /// Protection for remote-control text a viewer is waiting for: the live budget.
 pub(crate) fn transform_live(repo: Option<&Path>, text: &str, mode: Mode) -> Outcome {
     transform_with(repo, "", text, mode, Budget::Live)
@@ -648,6 +660,7 @@ fn transform_with(
             budget: match budget {
                 Budget::Live => "live",
                 Budget::Durable => "durable",
+                Budget::ImportRecord => "import_record",
             },
             reason: reason_name(outcome.reason),
         });
@@ -749,6 +762,7 @@ fn transform_inner(
     );
     let hydration_operation = hydrates.then(|| uuid::Uuid::new_v4().to_string());
     // Placeholders can be much shorter than their originals; the durable cap bounds restoration.
+    let per_request = matches!(budget, Budget::ImportRecord);
     let budget = budget.for_input(if hydrates {
         crate::domain::storage::MAX_MATERIALIZED_BYTES
     } else {
@@ -770,7 +784,7 @@ fn transform_inner(
     let mut cause = None;
     let mut cursor = 0;
     while cursor < text.len() {
-        if budget.saturating_sub(started.elapsed()).is_zero() {
+        if !per_request && budget.saturating_sub(started.elapsed()).is_zero() {
             stopped = Some(Reason::Deadline);
             break;
         }
@@ -821,7 +835,13 @@ fn transform_inner(
             continue;
         }
         let process = state.process.as_mut().expect("worker started");
-        let remaining = || budget.saturating_sub(started.elapsed());
+        let remaining = || {
+            if per_request {
+                budget
+            } else {
+                budget.saturating_sub(started.elapsed())
+            }
+        };
         let result = if let Some(operation) = &hydration_operation {
             hydrate_event(
                 process,

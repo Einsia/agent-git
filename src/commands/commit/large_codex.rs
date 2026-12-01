@@ -5,6 +5,12 @@ use anyhow::ensure;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 
+#[derive(Debug, thiserror::Error)]
+#[error(
+    "{0}. Earlier executions are saved locally through byte {1}. Repeat import on the same branch to continue"
+)]
+pub(crate) struct CheckpointedImport(String, u64);
+
 pub(super) fn import(
     store: &Store,
     repo: &Repo,
@@ -17,7 +23,10 @@ pub(super) fn import(
         Err(error)
             if matches!(
                 error.downcast_ref(),
-                Some(native_snapshot::Unavailable::Changed)
+                Some(
+                    native_snapshot::Unavailable::Changed
+                        | native_snapshot::Unavailable::Incomplete
+                )
             ) =>
         {
             import_once(store, repo, branch, link, owner, opts).context(
@@ -121,7 +130,17 @@ fn import_once(
     let previous_ids: std::collections::HashSet<_> = log.iter().collect();
     let mut prefix = if saved.is_none() { log.as_slice() } else { &[] };
     let mut candidates = std::collections::HashMap::new();
+    let mut executions = 0;
+    let mut deferred = false;
+    let mut stopped = None;
     visit(&source_link, |line| {
+        if stopped.is_some() {
+            return Ok(());
+        }
+        if opts.codex_import.max_executions == Some(executions) {
+            deferred = true;
+            return Ok(());
+        }
         let start = end;
         end = end
             .checked_add(line.len() as u64)
@@ -139,10 +158,14 @@ fn import_once(
             );
             return Ok(());
         }
-        ensure!(
-            turn_bytes.len() + line.len() <= storage::MAX_EVENT_BYTES,
-            "a Codex execution exceeds the in-memory turn budget"
-        );
+        if turn_bytes.len() + line.len() > storage::MAX_EVENT_BYTES {
+            let problem = format!(
+                "Codex execution exceeds the in-memory turn budget at byte {start} after turn {turns}"
+            );
+            ensure!(checkpoint.is_some(), "{problem}");
+            stopped = Some(problem);
+            return Ok(());
+        }
         let text = std::str::from_utf8(line)?;
         let record: serde_json::Value = serde_json::from_str(text)?;
         if header.is_none() {
@@ -174,10 +197,11 @@ fn import_once(
                 )) == *expected
             };
             if !matches(text) {
-                let protected = service::transform(Some(repo.root()), text, Mode::ProtectJsonl);
+                let protected = service::protect_import_record(repo.root(), text);
                 ensure!(
                     service::passed(&protected) && protected.omitted == 0,
-                    "cannot verify projected Codex evidence"
+                    "cannot verify projected Codex evidence at byte {start} ({})",
+                    service::reason_name(protected.reason)
                 );
                 if !matches(&protected.content) {
                     if start == 0 {
@@ -188,20 +212,21 @@ fn import_once(
                             &snapshot.session,
                             &protected.content,
                         )? {
-                            Some(true) => (),
-                            Some(false) => {
-                                anyhow::bail!("Codex source differs from published header")
-                            }
+                            Some(related) => ensure!(
+                                related || (opts.codex_import.explicit_base && !rest.is_empty()),
+                                "Codex source differs from published header"
+                            ),
                             None => {
                                 ensure!(
-                                    [
-                                        "/payload/id",
-                                        "/payload/forked_from_id",
-                                        "/payload/history_base/thread_id"
-                                    ]
-                                    .iter()
-                                    .filter_map(|path| record.pointer(path)?.as_str())
-                                    .any(|id| archived_instances.iter().any(|old| old == id)),
+                                    opts.codex_import.explicit_base
+                                        || [
+                                            "/payload/id",
+                                            "/payload/forked_from_id",
+                                            "/payload/history_base/thread_id"
+                                        ]
+                                        .iter()
+                                        .filter_map(|path| record.pointer(path)?.as_str())
+                                        .any(|id| archived_instances.iter().any(|old| old == id)),
                                     "Codex source does not identify the projected archive"
                                 );
                                 projected_prefix = true;
@@ -273,7 +298,13 @@ fn import_once(
                     Some(repo.root()),
                     &chunk.prompt,
                     Mode::ProtectText,
-                )?;
+                )
+                .with_context(|| {
+                    format!(
+                        "Codex prompt after turn {turns} at byte {}",
+                        end - (turn_bytes.len() - chunk.end_byte) as u64
+                    )
+                })?;
                 turns = turns.checked_add(1).context("turn count overflow")?;
                 let subject = crate::domain::turn::gist_of(&prompt);
                 let subject = if subject.is_empty() {
@@ -286,17 +317,28 @@ fn import_once(
             } else if message.is_empty() {
                 message = format!("agit: continue turn #{turns}");
             }
-            let protected = service::transform(Some(repo.root()), region, Mode::ProtectJsonl);
-            ensure!(
-                service::passed(&protected) && protected.omitted == 0,
-                "privacy projection did not preserve the whole execution"
-            );
-            ensure!(
-                region.lines().count() == protected.content.lines().count(),
-                "privacy projection changed record boundaries"
-            );
             let mut files = BTreeMap::new();
-            for line in protected.content.lines() {
+            let mut byte = end - (turn_bytes.len() - chunk.end_byte + region.len()) as u64;
+            for source in region.split_inclusive('\n') {
+                let protected =
+                    service::protect_import_record(repo.root(), source.trim_ascii_end());
+                if !service::passed(&protected) || protected.omitted != 0 {
+                    let problem = format!(
+                        "privacy projection stopped at Codex turn {turns}, byte {byte} (reason={}, omitted={})",
+                        service::reason_name(protected.reason),
+                        protected.omitted
+                    );
+                    ensure!(checkpoint.is_some(), "{problem}");
+                    stopped = Some(problem);
+                    return Ok(());
+                }
+                let mut lines = protected.content.lines();
+                let line = lines.next().context("privacy projection lost a record")?;
+                ensure!(
+                    lines.next().is_none(),
+                    "privacy projection changed record boundaries at byte {byte}"
+                );
+                byte += source.len() as u64;
                 if compact_lines.contains(&index) {
                     view_start = sequence.len();
                 }
@@ -355,7 +397,8 @@ fn import_once(
                 chunk.ended_at,
             )?;
         }
-        checkpoint = Some((end, source_hash.clone()));
+        checkpoint = Some((end, source_hash.clone(), parent.clone()));
+        executions += 1;
         turn_bytes.clear();
         Ok(())
     })?;
@@ -375,7 +418,8 @@ fn import_once(
             return Ok(ExitCode::Ok);
         }
     }
-    let (bytes, prefix_hash) = checkpoint.context("large Codex import found no complete turn")?;
+    let (bytes, prefix_hash, parent) =
+        checkpoint.context("large Codex import found no complete turn")?;
     super::super::plumbing::update_branch_cas_and_refresh(repo, branch, &parent, &tip, false)?;
     link.settled_at = Some(chrono::Utc::now().timestamp());
     link.native_checkpoint = Some(link::NativeCheckpoint {
@@ -384,6 +428,14 @@ fn import_once(
         sha256: hex::encode(prefix_hash.finalize()),
     });
     link::write_settled(store, &link)?;
+    if let Some(problem) = stopped {
+        return Err(CheckpointedImport(problem, bytes).into());
+    }
+    if deferred {
+        ui::hint(
+            "execution limit reached. Repeat import on this branch to continue from its checkpoint",
+        );
+    }
     ui::success(&format!(
         "settled {turns} turns ({count} records) on {branch}"
     ));
