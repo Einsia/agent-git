@@ -15,7 +15,7 @@ agit setup [options]
 
 | Option | Meaning |
 |---|---|
-| `--runtime <all\|claude-code\|codex\|cursor\|opencode>` | Runtime to integrate, installed or not; plain `agit setup` integrates the runtimes installed on this computer (program on PATH, or configuration folder present) |
+| `--runtime <name>` | Integrate one runtime, e.g. `claude-code`, `codex`, `agy`, `cursor` or `opencode`, installed or not; `all` selects every supported runtime. Plain `agit setup` integrates installed runtimes |
 | `--all` | Integrate every runtime agit supports, installed or not |
 | `--remove-skill` | Remove agit's Skill from `--runtime`'s runtime, or from every runtime, and keep it off; later setups and upgrades leave it out until `agit setup --skill --runtime <runtime>` |
 | `--hooks` | Install or update runtime hooks |
@@ -33,8 +33,14 @@ agit setup [options]
 agit setup --runtime codex --skill --mcp --agents-md
 agit setup --runtime codex --hooks
 agit setup --runtime claude-code --hooks
+agit setup --runtime agy
 agit setup --completions zsh
 ```
+
+For agy, setup installs the Skill and the `agentgit-cli` hook group in
+`~/.gemini/config/hooks.json`, not an MCP server. To disable the agy hooks,
+remove only that group, leaving other groups in place. See [on](on.md) for folder
+enrollment and [resume](resume.md) for local and cross-device continuation.
 
 Run `agit doctor` after installation. Hooks may commit at Stop/turn boundaries. Full interactive setup also asks whether to push settled turns automatically; the default is off. Use `--auto-push` or `--auto-push=false` to set that user preference explicitly. Repositories without a local override inherit it.
 
@@ -114,6 +120,7 @@ The native Skill targets are:
 
 - Claude Code: `~/.claude/skills/agit/`
 - Codex: `$CODEX_HOME/skills/agit/` (default `~/.codex/skills/agit/`)
+- Antigravity CLI (`agy`): `~/.gemini/antigravity-cli/skills/agit/`
 - OpenCode: `~/.config/opencode/skills/agit/`
 - Cursor: `~/.cursor/skills/agit/`
 
@@ -149,6 +156,7 @@ The global target directories are:
 |---|---|
 | Claude Code | `~/.claude/skills/agit/` |
 | Codex | `$CODEX_HOME/skills/agit/` (default `~/.codex/skills/agit/`) |
+| Antigravity CLI (`agy`) | `~/.gemini/antigravity-cli/skills/agit/` |
 | OpenCode | `~/.config/opencode/skills/agit/` |
 | Cursor | `~/.cursor/skills/agit/` |
 

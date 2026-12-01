@@ -23,6 +23,13 @@ for review or editing does not activate its session-management workflow.
 For ordinary Claude Code and Codex uploads, `save` finds the conversation, its folder's
 destination and the account. A requested publication elsewhere uses an explicit saved source.
 
+For Antigravity CLI (`agy`), run `agit setup --runtime agy` and start a new
+conversation in a folder with uploads enabled. Its completed turns upload
+automatically. To continue the saved branch here or on another device, use
+`agit resume owner/repo@branch --as agy` (see `references/commands/resume.md`).
+Outside an enabled folder, use the native ID and an explicit destination to
+adopt a conversation; see `references/commands/import.md` before publishing.
+
 | The user asks to… | Run |
 |---|---|
 | save, upload or back up this conversation, or get its link | `agit save --json` |

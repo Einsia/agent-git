@@ -5,6 +5,11 @@ description: Diagnose AgentGit local storage, runtime integrations, and optional
 
 # agit doctor
 
+For Antigravity CLI (`agy`), the `runtime antigravity-cli` row reports whether
+`agy` is on PATH. Its `local resume` label refers to reopening the original
+native conversation. On another device, [resume](resume.md) uses saved context
+in a new agy conversation instead. This row does not verify an upload.
+
 ## Synopsis
 
 ```bash

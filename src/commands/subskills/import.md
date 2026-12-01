@@ -7,7 +7,7 @@ description: Adopt an existing runtime transcript into an Agent repo session bra
 
 ## Purpose
 
-Import an existing Codex, Claude Code, or other runtime session into AgentGit. Import creates or binds a real `refs/heads/<branch>` and stores the transcript as context; a workspace binding does not select the correct repo automatically.
+Import an existing Codex, Claude Code, Antigravity CLI (`agy`), or other runtime session into AgentGit. Import creates or binds a real `refs/heads/<branch>` and stores the transcript as context; a workspace binding does not select the correct repo automatically.
 
 On a TTY, the zero-argument form opens the naming inbox for unmanaged sessions.
 Select a session, choose its destination repo, and enter a branch name; the
@@ -29,7 +29,7 @@ agit import [session] --repo <owner/name> -b <branch> [options]
 |---|---|
 | `[session]` | Explicit native runtime session ID or unique ID prefix from runtime discovery; omitted targets require a choice in the interactive picker. Arbitrary transcript paths and `@` do not select the current runtime session |
 | `-n, --name <agent>` | Repo name only when a new Agent repo must be created |
-| `--from <runtime>` | Source runtime, such as `codex` or `claude-code` |
+| `--from <runtime>` | Source runtime, such as `codex`, `claude-code`, or `agy` |
 | `--link-only` | Write the adoption link without importing/settling content |
 | `--into <owner/name>@<branch>` | Explicit destination Agent repo and session branch |
 | `--repo <owner/name>` | Compatibility alias for `--into`; supply `-b` separately when the value omits the branch |
@@ -199,8 +199,14 @@ Import cannot change the calling process's environment. Keep using the selected
 runtime, use `show` or `view`. `resume --no-launch --json` prepares a runtime
 session and records its claim; it is not a read-only preview.
 
-### New Antigravity CLI text conversations
+### Antigravity CLI (`agy`)
 
-Run `agit setup --runtime agy` to install the global CLI hooks. Start `agy` in a folder where uploads are enabled to save its turns and tool calls. Use `agit resume owner/repo@branch --as agy` to reopen a local conversation. On a second computer with the hooks installed and no local writer for the branch, the same command starts a new agy conversation with the saved VIEW as context. Its new turns continue the original AGit branch; it does not recreate the first computer's native trajectory.
+Run `agit setup --runtime agy` to install the global CLI hooks. Start `agy` in a
+folder where uploads are enabled to save its turns and tool calls. For local
+or cross-device continuation, use `agit resume owner/repo@branch --as agy`.
 
-The legacy `scripts/capture-antigravity-cli.py` helper still produces text-only captures in `$AGIT_HOME/captures/antigravity-cli/`. Import one with `agit import <full-id> --from antigravity-cli --independent --into owner/repo@branch`.
+To adopt a native conversation as an independent branch instead, use
+`agit import <full-id> --from agy --independent --into owner/repo@branch`.
+No capture script is needed. The same import command accepts existing text-only
+captures in `$AGIT_HOME/captures/antigravity-cli/`. See [resume](resume.md) for
+continuing on a second device or after a folder rename.

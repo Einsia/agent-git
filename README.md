@@ -4,7 +4,7 @@
 [![Built with Rust](https://img.shields.io/badge/built%20with-Rust-orange?logo=rust&logoColor=white)](https://www.rust-lang.org)
 
 Lossless version control for every agent session: publishable, resumable.
-Works with Claude Code, Codex, OpenCode, and Cursor.
+Works with Claude Code, Codex, Antigravity CLI (`agy`), OpenCode, and Cursor.
 
 On disk, sessions are just JSONL files that get overwritten, compacted, and
 cleaned up at any moment. `agit` puts snapshots and versions on top of them,
@@ -52,6 +52,25 @@ created in your name and `origin` points at the source. `agit clone --mine`
 creates your copy, repoints `origin` and remembers the source as `upstream`.
 
 The full command list is in `agit --help`.
+
+### Antigravity CLI (`agy`)
+
+Run `agit setup --runtime agy`, then start a new `agy` conversation in a folder
+where automatic uploads are on. Completed turns, including tool calls, are saved
+and uploaded automatically. Setup alone does not turn a folder on. If agy is
+your only installed runtime, `agit on` cannot enable a new folder. To save a
+conversation without enabling its folder, use `agit import <full-id> --from agy`.
+
+Use `agit resume owner/repo@branch --as agy` to continue a saved agy session.
+On a second device, run `agit setup --runtime agy` and `agit clone owner/repo`
+before resuming your branch. If no local session holds that branch, agy starts a
+new conversation with the saved context. Replies continue the same AgentGit branch.
+
+After renaming a folder on the same device, use `agy --conversation <id>` (the
+native ID from `agy conversations list`) or
+`agit resume owner/repo@branch --as agy --cwd <new-folder>`. New turns stay on
+the original local branch; enabling uploads at the new path does not authorize
+automatic upload of that existing conversation. AGit remote control does not support agy.
 
 ## Install
 

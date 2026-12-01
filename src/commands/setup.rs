@@ -60,8 +60,8 @@ use std::path::{Path, PathBuf};
 
 #[derive(ClapArgs)]
 pub struct Args {
-    /// Install for one runtime only, installed or not (default: the runtimes installed on this
-    /// computer).
+    /// Set up one runtime, e.g. claude-code, codex or agy (Antigravity CLI), even if not installed.
+    /// By default, set up the runtimes installed on this computer.
     #[arg(long, value_name = "runtime")]
     pub runtime: Option<String>,
     /// Install for every runtime agit supports, installed or not, such as before the tools are

@@ -32,7 +32,7 @@ A directory routes to one repository. Binding it to another repository than its 
 binding (from `init` or `clone`) or its project policy names is refused; `--rebind` moves it,
 replacing both. The previous repository's history is left unchanged.
 
-`--history all` imports and publishes native Codex and Claude Code sessions discovered
+`--history all` imports and publishes native sessions, including Codex, Claude Code and Antigravity CLI (`agy`), discovered
 under the directory, including subdirectories without their own binding. Unclaimed
 sessions start independent histories; existing claims in the same repository retain
 their branch. A session claimed by another repository, including a desktop RC project,

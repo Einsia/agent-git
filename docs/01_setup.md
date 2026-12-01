@@ -36,6 +36,11 @@ Setup prints the target before writing and distinguishes `updated` from
 (normally `~/.codex/hooks.json`). npm may hide setup's output. Open the hook
 entries in those files to inspect them; avoid sharing the whole configuration.
 
+For Antigravity CLI (`agy`), `agit setup --runtime agy` installs the agit Skill
+and the `agentgit-cli` hook group in `~/.gemini/config/hooks.json`. Start a new
+agy conversation in a folder with uploads enabled to save and upload its turns.
+Setup does not enroll a folder or enable remote control.
+
 | Configured action | Purpose |
 | --- | --- |
 | SessionStart: `agit hooks ingest` | Connect session state and show capture/upload notices |

@@ -2,6 +2,15 @@
 
 This package ships the prebuilt **`agit`** CLI — no Rust toolchain needed.
 
+Use it with Claude Code, Codex, or Antigravity CLI (`agy`), among other runtimes.
+For agy, run `agit setup --runtime agy` and start a conversation in a folder with
+automatic uploads enabled. If agy is the only installed runtime, `agit on`
+cannot enable a new folder; use `agit import <full-id> --from agy` to save a
+conversation without enabling its folder.
+To continue your published agy branch on another device, set up agy there,
+run `agit clone owner/repo` and then `agit resume owner/repo@branch --as agy`.
+This starts a local conversation with the saved context, not a remote-control session.
+
 ```sh
 npx -y create-agit@latest          # one-shot install: binary + skills/hooks/MCP
 # or as a global package:

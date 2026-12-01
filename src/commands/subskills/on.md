@@ -1,16 +1,22 @@
 ---
 name: agit-on
-description: Save and upload a folder's Claude Code and Codex sessions automatically from now on.
+description: Turn on automatic saving and uploading of new conversations in a folder.
 ---
 
 # agit on
 
 ## Purpose
 
-Turn a folder on: every finished turn of a Claude Code or Codex session that runs in it, or
-below it, is saved and uploaded in the background. Use it when the user asks for this folder's
+Turn a folder on to save and upload completed turns of new Claude Code, Codex,
+or Antigravity CLI (`agy`) sessions in that folder or its subfolders. Use it when the user asks for this folder's
 sessions to be saved automatically. `agit save` turns the folder on too, so a request to save
 the current conversation does not need it first.
+
+For agy, install its hooks with `agit setup --runtime agy`. If agy is the only
+runtime installed, `agit on` cannot enable a new folder: its enrollment check
+requires Claude Code, hook-enabled Codex, or Pi. The agy hooks work
+in a folder that already has automatic uploads enabled. To save a conversation
+without turning on its folder, [import](import.md) its native ID into a named branch.
 
 The folder is the Git top level of the directory, or the directory itself. The destination is
 chosen in this order and printed: the folder's existing binding; `--repo`; a private Hub
