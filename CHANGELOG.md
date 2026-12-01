@@ -8,6 +8,15 @@ its [GitHub Release](https://github.com/Einsia/agent-git/releases), and the
 
 ## [Unreleased]
 
+## [0.2.71] - 2026-12-01
+
+### Fixed
+
+- `agit resume --as agy` can continue a saved Antigravity CLI branch on a second device
+  even when that device has no local copy of the conversation. Interrupted requests stay
+  in the turn that completes them, and AGit retries uploads when concurrent saves leave
+  the repository temporarily busy.
+
 ## [0.2.70] - 2026-12-01
 
 ### Fixed
