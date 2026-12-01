@@ -130,9 +130,9 @@ turns agit's Skill off for one runtime and keeps it off through later setups and
 
 | What        | Where                                              | Effect                                                       |
 | ----------- | -------------------------------------------------- | ------------------------------------------------------------ |
-| hooks       | `~/.claude/settings.json`, `$CODEX_HOME/hooks.json` | SessionStart registers the session, Stop settles a turn automatically |
+| hooks       | `~/.claude/settings.json`, `$CODEX_HOME/hooks.json`, `~/.gemini/config/hooks.json` (agy) | SessionStart registers the session, Stop settles eligible turns |
 | skill       | `~/.claude/skills/agit/`, `$CODEX_HOME/skills/agit/`, and so on | teaches the agent the `agit commit --milestone` discipline |
-| MCP         | each runtime's MCP config                          | the agent can `search` / `show` other people's sessions directly |
+| MCP         | the MCP config of runtimes with an agit MCP integration (not agy) | the agent can `search` / `show` other people's sessions directly |
 | AGENTS.md   | the current project                                | the project-level rules block                                |
 
 Name the one runtime you use, so no config is written for tools you do not have:
@@ -140,11 +140,12 @@ Name the one runtime you use, so no config is written for tools you do not have:
 ```sh
 agit setup --runtime claude-code
 agit setup --runtime codex --hooks
+agit setup --runtime agy
 cd ~/Projects/payments && agit setup --agents-md     # install just the project-level block
 ```
 
-With hooks installed, Claude Code and a hook-capable Codex **settle once every time a turn
-completes**, and day to day you never type `agit commit`. Manual settlement stays useful — see the
+With hooks installed, Claude Code, hook-enabled Codex and Antigravity CLI (`agy`)
+save completed turns in enrolled folders without `agit commit`. Manual settlement stays useful — see the
 milestones in 3.2.
 
 OpenCode has no hook setting; `agit setup` writes one plugin file instead,
@@ -474,7 +475,9 @@ replacement and must be committed or continued on a fork.
 The zero-copy path reuses the runtime's native transcript and bypasses the VIEW. So what
 `agit revert` (see 4.3) just took out of the VIEW is **still visible** in a session resumed
 zero-copy on this machine. For a revert to take effect in the resumed session, the materialized
-path has to run — another machine, a merge, `--as` and `--cwd` all trigger it.
+path has to run. Selecting the same runtime with `--as` does not force a new
+conversation. For agy, `--cwd` can reopen the original conversation after a
+folder rename if its history still matches the saved branch.
 
 Every turn settlement also records a summary of the Git state of the cwd at that moment. On
 resume, when the current cwd's origin, HEAD, branch or worktree summary has changed, resume lists

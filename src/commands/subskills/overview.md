@@ -175,7 +175,7 @@ These two commands are normally not used interactively.
 |---|---|---|
 | Create the first Agent repo | `agit init <name> --auto-push=<true\|false>` | Creates the local repo and `main`, optionally binding the directory; omitting `--auto-push` inherits the user preference |
 | Start an empty session in an existing repo | `agit new <owner/repo> -b <branch>` | Creates a real session branch and starts a runtime |
-| Import an existing Codex/Claude conversation | `agit import <runtime-id> --from <runtime> --repo <owner/repo> -b <branch>` | Chooses lineage, then adopts and settles the transcript |
+| Import an existing Codex, Claude Code or agy conversation | `agit import <runtime-id> --from <runtime> --repo <owner/repo> -b <branch>` | Chooses lineage, then adopts and settles the transcript |
 | Open a line from an old point | `agit fork <source> -b <branch>` | Creates a branch; add `--resume` to start it |
 | Continue an existing session | `agit resume <owner/repo>@<branch>` | Restores that session's VIEW and starts it; never forks |
 | Open a branch or saved point | `agit run <owner/repo>@<ref>` | Continues a writable branch head; forks other saved points |

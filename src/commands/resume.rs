@@ -53,7 +53,8 @@ pub struct Args {
     #[arg(value_name = "branch | @")]
     pub target: Option<String>,
 
-    /// Continue under another runtime (cross-harness goes through the IR; the loss list is shown up front).
+    /// Choose the runtime. Cross-runtime conversion reports losses before launch.
+    /// Use agy to continue an Antigravity CLI branch locally or on another device.
     #[arg(long = "as", value_name = "runtime")]
     pub as_runtime: Option<String>,
 

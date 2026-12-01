@@ -9,6 +9,16 @@ description: Strictly resume a writable session branch.
 
 Continue the current head of an existing branch. It does not turn a tag, historical commit, sealed branch, or someone else's branch into a new line; use `fork` or `run` for those cases.
 
+For a saved Antigravity CLI branch, use `agit resume owner/repo@branch --as agy`.
+If the original local conversation still matches the saved branch, this reopens it. On a second
+device where no local session holds the branch, run `agit setup --runtime agy`
+and `agit clone owner/repo` first. AgentGit opens a new native conversation with the saved history as context;
+subsequent turns continue the same AGit branch. This does not copy the native ID.
+
+If you renamed the original folder, pass `--cwd <new-folder>` or use the native
+`agy --conversation <id>` there. New turns are saved on the original local
+branch but do not upload automatically, even if you turn on the renamed folder.
+
 ## Synopsis
 
 ```bash

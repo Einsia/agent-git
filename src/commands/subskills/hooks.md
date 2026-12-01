@@ -9,6 +9,11 @@ description: "Hidden runtime-hook entry: register the current session (SessionSt
 
 Called by the runtime hooks that `agit setup --hooks` installs; it is not the normal human entry point for session management.
 
+For Antigravity CLI (`agy`), `agit setup --runtime agy` installs SessionStart and
+Stop in the `agentgit-cli` group of `~/.gemini/config/hooks.json`. Start a new
+conversation in an upload-enabled folder to save and upload completed turns.
+These hooks do not provide remote control.
+
 It answers a question nothing else in agit can: **which session is running right now.** `AGIT_SESSION` only says which session this process was started for — once the user switches sessions inside the runtime's own TUI, it is stale (`/clear` mints a new session id, `/resume` moves to the resumed session's id), while the hook payload carries the new `session_id`.
 
 ## Synopsis

@@ -1391,6 +1391,7 @@ use clap::{Parser, Subcommand};
                   memory/skills, a branch is one session, a commit is one user turn.\n\n\
                   Start with `agit` to choose a session. Use `new` for a fresh conversation, \
                   `resume` to continue one, and `run <ref>` to start from a saved source.\n\n\
+                  Capture sessions from Claude Code, Codex, or Antigravity CLI (agy), among others.\n\n\
                   Daily commands: import, log, commit, push, share.",
     propagate_version = true
 )]
