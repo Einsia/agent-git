@@ -324,18 +324,6 @@ fn agy_continues_the_original_tool_conversation_and_settles_the_resumed_turn_onc
     let item = &status["result"]["value"]["sessions"]["items"][0];
     assert_eq!(item["session_id"], CAPTURED, "{status}");
     let branch = item["branch"].as_str().unwrap();
-    assert_eq!(lab.meta_at(branch)["turn"], 1);
-    let resumed = lab.run(&[
-        "resume",
-        &format!("me/qa@{branch}"),
-        "--as",
-        "agy",
-        "--no-launch",
-    ]);
-    assert!(
-        resumed.contains(&format!("agy --conversation {CAPTURED}")),
-        "{resumed}"
-    );
     fs::write(&path, fixture).unwrap();
     let mut busy = payload.clone();
     busy["fullyIdle"] = false.into();
@@ -344,7 +332,57 @@ fn agy_continues_the_original_tool_conversation_and_settles_the_resumed_turn_onc
     wrong_session["conversationId"] = IMPORTED.into();
     stop(&wrong_session);
     assert_eq!(lab.meta_at(branch)["turn"], 1);
-    stop(&payload);
+    let renamed = lab.work.with_file_name("renamed");
+    fs::rename(&lab.work, &renamed).unwrap();
+    let output = lab
+        .command()
+        .current_dir(&renamed)
+        .args([
+            "resume",
+            &format!("me/qa@{branch}"),
+            "--as",
+            "agy",
+            "--no-launch",
+            "--cwd",
+            ".",
+        ])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let resumed = String::from_utf8(output.stdout).unwrap();
+    assert!(
+        resumed.contains(&format!("agy --conversation {CAPTURED}"))
+            && resumed.contains(renamed.canonicalize().unwrap().to_str().unwrap())
+            && resumed.contains(&format!("me/qa@{branch}")),
+        "{resumed}"
+    );
+    let mut moved = payload.clone();
+    moved["workspacePaths"] = serde_json::json!([lab.work, renamed]);
+    let mut child = lab
+        .command()
+        .current_dir(&renamed)
+        .args(["hooks", "settle", "--runtime", "agy"])
+        .env("AGIT_TEST_STOP_SPAWN_FAIL", "1")
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    serde_json::to_writer(child.stdin.take().unwrap(), &moved).unwrap();
+    assert!(child.wait().unwrap().success());
+    let store = agit::domain::store::Store::at(lab.agit_home.join("store"));
+    let queue = agit::domain::stop_requests::for_session(&store, "antigravity-cli", CAPTURED);
+    let recovered = lab
+        .command()
+        .current_dir(&renamed)
+        .args([
+            "hooks",
+            "recover",
+            queue.directory().file_name().unwrap().to_str().unwrap(),
+        ])
+        .output()
+        .unwrap();
+    assert!(recovered.status.success(), "{recovered:?}");
+    assert_eq!(lab.meta_at(branch)["turn"], 2);
+    fs::rename(&renamed, &lab.work).unwrap();
     let tip = lab.meta_at(branch);
     stop(&payload);
     assert_eq!(lab.meta_at(branch), tip);

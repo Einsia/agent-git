@@ -422,13 +422,6 @@ fn event_from(runtime: Option<&str>, buf: &str) -> Option<Event> {
         let payload: serde_json::Value = serde_json::from_str(buf).ok()?;
         let id = payload["conversationId"].as_str()?;
         let path = std::path::Path::new(payload["transcriptPath"].as_str()?);
-        let [workspace] = payload["workspacePaths"].as_array()?.as_slice() else {
-            return None;
-        };
-        let cwd = workspace.as_str()?;
-        if !std::path::Path::new(cwd).is_absolute() {
-            return None;
-        }
         let stop = match payload.get("hookEventName") {
             Some(name) if name == "Stop" => true,
             Some(name) if name == "SessionStart" => false,
@@ -439,6 +432,24 @@ fn event_from(runtime: Option<&str>, buf: &str) -> Option<Event> {
             return None;
         }
         let path = crate::adapter::antigravity_cli::hook_transcript(id, path, stop)?;
+        let cwd = match payload["workspacePaths"].as_array()?.as_slice() {
+            [workspace] => workspace.as_str()?,
+            [original, current] if stop => {
+                let original = std::path::Path::new(original.as_str()?);
+                let current = current.as_str()?;
+                let store = Store::open().ok()??;
+                let claim = link::get(&store, "antigravity-cli", id)?;
+                (super::stop_requests::indexed_agy_claim(&claim, original)
+                    && payload["cwd"].as_str().map(std::path::Path::new) == Some(original)
+                    && matches!(original.try_exists(), Ok(false))
+                    && std::path::Path::new(current).is_dir())
+                .then_some(current)?
+            }
+            _ => return None,
+        };
+        if !std::path::Path::new(cwd).is_absolute() {
+            return None;
+        }
         return Some(Event {
             session_id: id.to_owned(),
             cwd: Some(cwd.to_owned()),
@@ -1537,7 +1548,7 @@ fn settle_inner(runtime: Option<&str>, await_reply: bool) -> crate::Result<()> {
         && matches!(std::path::Path::new(&recorded).try_exists(), Ok(false))
     {
         eprintln!(
-            "agit: agy still associates this conversation with its missing original folder. Folder capture cannot follow it. Restore the original folder to continue that recording, or start a new agy conversation in the enabled folder."
+            "agit: agy still lists the original folder for this conversation. Enabling the new folder does not move its recording. To record a new conversation here, start it in the enabled folder."
         );
     }
     // Claude Code shows a Stop hook's `systemMessage` to the person and does not continue the

@@ -43,3 +43,39 @@ These checks use a locally built Linux ARM64 candidate, not a main artifact or r
 | Fresh-session guard | With candidate SHA-256 `eaa8a876000bc01d727df2ac1010857ee74f9f7f4c32e4f1d7de7f7b4228f714`, B continued A's orchid branch, replied `orchid-592. granite` in a new UUID, and published `d30e43058587` to that same branch. The hook accepts a single launch for the selected folder and tip; a saved VIEW is reference material, not new explicit user input. |
 | Concurrent first publication | On the baseline, separate prompts produced `coral-r592-recheck` and `indigo-r592-recheck`; only coral appeared in Hub refs (`a8b1e9e2764d`). The other upload recorded the Hub database-busy response as `other`, with no retry scheduled. On the checked candidate, `glacier592` appeared at `4774510d80b3`; the same contention on `cinder592.` recorded a retryable `hub` failure, and its automatic Stop retry published `8ee090e027d7`. Neither session was resumed or manually pushed. |
 | Move and explicitly enable | After `agit on --repo` at the new path, native resume replied `saffron-592. spruce. birch. cedar.`. The original native index still named the old workspace and the Hub still pointed at `6e5b95e596d1`. An `uploaded` status for the previous tip is not evidence for the moved turn. Folder capture must not adopt a conversation on the strength of a reported new path alone. Restore the original folder to continue its recording, or start a fresh conversation in the enabled folder. |
+
+## Renamed folder comparison (ISR-191, December 1, 2026)
+
+Sim ran main `bc9a31e95ad69380f36cb66326554f026a75a84a` (Linux ARM64, job #202714). Each row used its own home, store, private test repository and first-turn marker. The native route used the original runtime ID. The AGit route selected the original branch with `agit resume --cwd "$PWD" --as <runtime>`; a print-mode driver delivered the prompt to the launched runtime. The prompt asked for the seed marker without supplying its value. `off` means the renamed folder had not been enabled, not that someone ran `agit off`. `on` means `agit on --repo` selected the same repository there.
+
+| Runtime and route | Replies: off / on | Original local branch: seed / off / on | Original Sim Hub ref: seed / off / on | Visible notice or limitation |
+| --- | --- | --- | --- | --- |
+| agy native | `amber626agynativeoff` / `amber626agynativeon` | `182ee1a42fc5` / same / same | `d07f1744c4c1` / same / same | No rename warning in the captured terminal output. |
+| agy via AGit | No launch / no launch | `aa602d3a45c8` / same / same | `69f319b01b7c` / same / same | Both commands required the original computer and workspace or another runtime. |
+| Claude Code native | `amberoff` / `amberon` (not the seed marker) | `f3ee441c8d7f` / same / same | `0d15135b4899` / same / same | Exit zero and no notice. The replies do not demonstrate recall. |
+| Claude Code via AGit | `amber626claudeagitoff` / `amber626claudeagiton` | `c27a11adab84` / `cacefb9e5295` / `faf02803afb6` | `ea19b78a1185` / same / same | First materialized, then reused the session. The terminal reported a pending save; status attributed the withheld upload to an unknown conversation origin. |
+| Codex native | `amber626codexnativeoff` / `amber626codexnativeon` | `f82c7a162ebb` / same / same | `4e08f364f0fb` / same / same | Manual seed upload; not an automatic capture control. |
+| Codex via AGit | `amber626codexagitoff` / `amber626codexagiton` | `5ecfbf74d42c` / same / same | `f50cff3d838e` / same / same | Manual seed upload; not an automatic capture control. The successful print-mode retry honored the selected working directory and daemon flag. |
+
+The authenticated `GET /api/agents/<slug>/refs` responses contained no new session branch. The local hashes are not expected to equal the published hashes; the comparisons are within each column. Receipts are under `sim-repro:/home/repro/isr191-r626/<runtime>-<route>/check2` (`check4` for the completed Codex AGit retry). They include the local ref listing, full Hub branch names and hashes, process output, exit status, and folder overview. The first driver's immediate `seed-hub` snapshots preceded the asynchronous publication of the four Claude Code and agy seeds.
+
+### Automatic seed control
+
+All six routes ran again with main `bc4d45cea9c7100f960b04153c972e74d9ed9bea`, Linux ARM64 job #202784. Each isolated Codex profile trusted only the installed binary's SessionStart and Stop commands; `hooks/list` returned `trusted` for both. Every route read its own automatically uploaded seed from the Sim Hub before renaming. No route used `agit save` or `agit push`.
+
+| Runtime and route | Recall: off / on | Original local branch: seed / off / on | Sim Hub ref throughout | Terminal |
+| --- | --- | --- | --- | --- |
+| Codex native | yes / yes | `fef2735bc83f` / `722804545c97` / `9859102c3ebd` | `2a1586bd26d6` | Both hooks completed; no rename notice. Local settlement was asynchronous. |
+| Codex via AGit | yes / yes | `2261ff17cd94` / `b1942cda001d` / `9c48336fd3f2` | `9c6f6c4860b8` | Saved locally; the unknown conversation origin prevents automatic upload. |
+| Claude Code native | yes / yes | `af544c0753ad` / same / same | `83851c0cd060` | No rename notice. |
+| Claude Code via AGit | yes / yes | `0882fadf4a7c` / `1e70d3fc629f` / `92d84c7d004c` | `2a064bb3c1c2` | Pending save; first materialized, then reused. |
+| agy native | yes / yes | `768cf84e2da4` / same / same | `8db5a54392f6` | No rename notice. |
+| agy via AGit | no launch / no launch | `6ab510b55242` / same / same | `a9b9ca53c454` | Required the original computer and workspace both times. |
+
+In every repository the authenticated refs endpoint listed only `main` and the original session branch. Receipts: `sim-repro:/home/repro/isr191-control-bc4d/<runtime>-<route>/check`. For native Codex the immediate snapshots lagged; the final branch log contains both prompts in order. Enabling the new folder did not authorize upload of an old conversation in either comparison client. The missing behavior in agy is continuing the selected local conversation and recording subsequent turns locally, not moving a registration or publishing from an unproven origin.
+
+### agy candidate on Sim
+
+The real idle Stop after a rename reported `cwd: old`, `workspacePaths: [old, new]` and the original conversation ID and transcript. The SQLite index still listed only `old`. A single-workspace Stop fixture alone cannot establish this behavior. A moved Stop can settle an existing local claim; neither the second path nor a missing first path establishes a new upload destination.
+
+The Linux ARM64 candidate used for the moved turns had SHA-256 `764b682948951c0b966de9c57942a56a7ad73eb78221c32a7cba804f467845c8`. Both routes recalled their seed off and on, without manual save or push. On the native route the original local branch advanced `b4e8350e8f81` → `83b4d13e575c` → `10872fdddd80`; the Hub stayed at `c4f034158275`. Via AGit it advanced `121886588c29` → `5d40adcd1566` → `442c7433c029`; the Hub stayed at `9e0d3fdb1571`. The native terminal showed the replies but no rename notice. AGit explicitly reported the missing origin and the upload limitation before launch. Full receipts: `sim-repro:/home/repro/isr191-final/agy-{native,agit}/check`. These are candidate results, not post-merge or release receipts.
