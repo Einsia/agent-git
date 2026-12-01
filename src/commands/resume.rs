@@ -1460,10 +1460,11 @@ fn resume_branch_for(
 
     if recovered.is_none()
         && !switches_rt
-        && args.cwd.is_none()
+        && (args.cwd.is_none() || from == "antigravity-cli")
         && !args.force
         && !history_requires_view_materialization(repo, &head)?
         && let [lk] = active.as_slice()
+        && lk.source == from
         && lk.baseline_bytes.is_none()
         && claude_session_is_in_project(lk, &cwd)
         && head_view_matches_log(repo, &head, &snap)?
@@ -1500,6 +1501,14 @@ fn resume_branch_for(
                 },
             );
             report_environment_notice(from, system_prompt.as_deref());
+            if from == "antigravity-cli"
+                && let Some(origin) = adapter::antigravity_cli::recorded_workspace(&lk.session_id)
+                && matches!(Path::new(&origin).try_exists(), Ok(false))
+            {
+                ui::warning(
+                    "agy still lists the missing original folder. Turns can be saved on this computer, but the renamed folder does not authorize automatic upload.",
+                );
+            }
             println!(
                 "{}",
                 ui::dim(&format!(

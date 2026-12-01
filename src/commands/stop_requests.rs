@@ -31,6 +31,8 @@ pub(super) struct Pending {
     pub(super) policy_epochs: BTreeMap<String, Option<String>>,
     pub(super) project_revisions: BTreeMap<PathBuf, (u64, u64)>,
     pub(super) cwd: PathBuf,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    missing_origin: bool,
     pub(super) account: Option<AccountIdentity>,
     pub(super) hub: String,
     pub(super) author: String,
@@ -268,6 +270,31 @@ fn enqueue_inner(
     Ok(())
 }
 
+pub(super) fn indexed_agy_claim(selected: &Link, path: &Path) -> bool {
+    selected.source == "antigravity-cli"
+        && selected.is_active()
+        && selected.branch.is_some()
+        && path.is_absolute()
+        && selected.cwd.as_deref().map(Path::new) == Some(path)
+        && crate::adapter::antigravity_cli::recorded_workspace(&selected.session_id)
+            .as_deref()
+            .map(Path::new)
+            == Some(path)
+}
+
+fn settlement_directory(selected: &Link, path: &Path) -> std::io::Result<(PathBuf, bool)> {
+    match path.canonicalize() {
+        Ok(path) => Ok((path, false)),
+        Err(error)
+            if error.kind() == std::io::ErrorKind::NotFound
+                && indexed_agy_claim(selected, path) =>
+        {
+            Ok((path.to_owned(), true))
+        }
+        Err(error) => Err(error),
+    }
+}
+
 pub(super) fn observe(
     store: &Store,
     selected: &Link,
@@ -289,12 +316,12 @@ pub(super) fn observe(
     queue.create()?;
     let epoch = journal::epoch(&queue)?;
     let common_directory = repo.common_dir()?.canonicalize()?;
-    let cwd = selected
+    let recorded = selected
         .cwd
         .as_deref()
         .map(PathBuf::from)
-        .unwrap_or(std::env::current_dir()?)
-        .canonicalize()?;
+        .unwrap_or(std::env::current_dir()?);
+    let (cwd, missing_origin) = settlement_directory(selected, &recorded)?;
     let policy_epochs = [
         "commit.auto".to_owned(),
         "push.auto".to_owned(),
@@ -318,6 +345,7 @@ pub(super) fn observe(
         policy_epochs,
         project_revisions,
         cwd,
+        missing_origin,
         account,
         hub,
         author,
@@ -500,7 +528,7 @@ impl Attempt<'_> {
             return self.block(BlockedBy::MemoryIncomplete, Some(tip));
         }
         // A policy withdrawal ends publication of an already saved request without new admission.
-        if !self.policies_current()? {
+        if self.request.payload.missing_origin || !self.policies_current()? {
             return self.block(BlockedBy::PublicationOff, Some(tip));
         }
         let pending = &self.request.payload;
@@ -633,7 +661,9 @@ impl QueuedStop for Attempt<'_> {
                 &pending.authority.session,
             )? == pending.project_revisions
             && current.cwd.as_ref().is_none_or(|cwd| {
-                Path::new(cwd).canonicalize().ok().as_ref() == Some(&pending.cwd)
+                settlement_directory(current, Path::new(cwd)).is_ok_and(|(path, missing)| {
+                    path == pending.cwd && missing == pending.missing_origin
+                })
             })
             && credentials::current_account()? == pending.account
             && identity::normalize_hub(&config::hub_url())? == pending.hub
