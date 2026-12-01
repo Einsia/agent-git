@@ -2627,6 +2627,35 @@ fn materialize_and_resume(
 ) -> crate::Result<Resumed> {
     // Cursor is import-only: refused before any work starts (PRD).
     let dst_ad = adapter::get(to)?;
+    if to == "antigravity-cli" && from == to && supersede.is_empty() && recovered.is_none() {
+        anyhow::ensure!(
+            system_prompt.is_none(),
+            "agy cannot carry a system environment notice"
+        );
+        anyhow::ensure!(
+            super::setup::runtime_hooks_installed(to),
+            "run `agit setup --runtime agy` before continuing a saved VIEW on this computer"
+        );
+        anyhow::ensure!(args.no_launch || dst_ad.available(), "agy is not on PATH");
+        agy_context(repo, head)?;
+        let ticket = link::launch::mint_agy_handoff(store, slug, branch, cwd, head)?;
+        let input = prompt
+            .map(|text| format!(" -i {}", shell_quote(text)))
+            .unwrap_or_default();
+        let cmd = format!(
+            "(unset AGIT_SESSION; export {AGY_HANDOFF}={}; cd {} && agy{input})",
+            shell_quote(&ticket),
+            shell_quote(&cwd.to_string_lossy())
+        );
+        ui::info(
+            "Starting a new agy conversation from the saved VIEW; its replies continue the same branch.",
+        );
+        return Ok(Resumed {
+            cmd: Some(cmd),
+            lossy: true,
+            session: (slug.into(), branch.into()),
+        });
+    }
     anyhow::ensure!(
         dst_ad.capability() != adapter::Capability::LocalResume,
         "{to} needs the original local conversation at this branch tip. Use the original computer and workspace, or select another runtime."
@@ -2706,24 +2735,11 @@ fn materialize_and_resume(
         saved.insert_str(0, &transcript::wrap_lines(bootstrap, from, &snap.session));
     }
     let saved = crate::domain::install::repair_saved_protocol_ids(&saved)?;
-    let hydrated = crate::domain::privacy::service::transform(
-        Some(repo.root()),
-        &saved,
-        crate::domain::privacy::projector::Mode::HydrateEnvelopes,
-    );
-    if hydrated.unresolved > 0 {
-        ui::warning(&format!(
-            "{} repository secret placeholder(s) have no local dictionary entry and were left unchanged.",
-            hydrated.unresolved
-        ));
-        ui::hint(
-            "encrypted dictionaries synchronize independently; retry restoration after synchronization",
-        );
-    }
+    let hydrated = hydrate_resume_view(repo, &saved);
     // A carrier may hide a protocol placeholder until its outer mapping is hydrated. Re-run
     // alias repair after expansion so hidden call IDs receive the same deterministic alias as
     // their visible results before the native runtime sees the transcript.
-    let saved = crate::domain::install::repair_saved_protocol_ids(&hydrated.content)?;
+    let saved = crate::domain::install::repair_saved_protocol_ids(&hydrated)?;
 
     let mut locked_supersede = Vec::with_capacity(supersede.len());
     for previous in &supersede {
@@ -2904,6 +2920,90 @@ fn materialize_and_resume(
         lossy,
         session: (slug.to_owned(), branch.to_owned()),
     })
+}
+
+pub(super) const AGY_HANDOFF: &str = "AGIT_AGY_HANDOFF";
+
+fn hydrate_resume_view(repo: &Repo, view: &str) -> String {
+    let hydrated = crate::domain::privacy::service::transform(
+        Some(repo.root()),
+        view,
+        crate::domain::privacy::projector::Mode::HydrateEnvelopes,
+    );
+    if hydrated.unresolved > 0 {
+        ui::warning(&format!(
+            "{} repository secret placeholder(s) have no local dictionary entry and were left unchanged.",
+            hydrated.unresolved
+        ));
+        ui::hint(
+            "encrypted dictionaries synchronize independently; retry restoration after synchronization",
+        );
+    }
+    hydrated.content
+}
+
+fn agy_context(repo: &Repo, head: &str) -> crate::Result<String> {
+    let view = crate::domain::storage::materialize_at(repo.root(), head, meta::VIEW_FILE)?;
+    let session = transcript::display::parse(&hydrate_resume_view(repo, &view))?;
+    let mut lines = Vec::new();
+    for event in session.events {
+        use adapter::EventKind;
+        let label = match event.kind {
+            EventKind::UserPrompt | EventKind::UserInterjection => "User",
+            EventKind::AssistantReply => "Assistant",
+            EventKind::ToolUse => event.tool.as_deref().unwrap_or("Tool"),
+            EventKind::ToolResult => "Tool result",
+            EventKind::CompactSummary => "Summary",
+            _ => continue,
+        };
+        if let Some(text) = event.text.filter(|text| !text.is_empty()) {
+            lines.push(format!("{label}: {text}"));
+        }
+    }
+    anyhow::ensure!(
+        !lines.is_empty(),
+        "the saved VIEW contains no conversation to continue"
+    );
+    Ok(format!(
+        "Saved conversation for reference:\n{}",
+        lines.join("\n")
+    ))
+}
+
+pub(super) fn accept_agy_handoff(ticket: &str, session: &str, cwd: &Path) -> crate::Result<String> {
+    use anyhow::Context as _;
+    use sha2::Digest as _;
+    let store = Store::open()?.context("missing AGit store")?;
+    let runtime = "antigravity-cli";
+    anyhow::ensure!(
+        adapter::antigravity_cli::fresh_handoff(session)?,
+        "refusing to attach an existing agy conversation to a saved VIEW"
+    );
+    let (slug, branch, tip) = link::launch::take_agy_handoff(&store, ticket, cwd, session)
+        .context("the agy launch is stale or belongs to another workspace")?;
+    let (owner, agent) = super::parse_slug(&slug)?;
+    let repo =
+        Repo::open(config::repo_dir(&owner, &agent)?).context("missing handoff repository")?;
+    let _branch = link::lock_branch(&store, &slug, &branch)?;
+    let _session = link::lock(&store, runtime, session)?;
+    require_resume_head(&repo, &branch, &tip)?;
+    anyhow::ensure!(
+        link::active_for_branch(&store, &owner, &agent, &branch).is_empty()
+            && link::get(&store, runtime, session).is_none(),
+        "the branch or native session already has a local claim"
+    );
+    let history = agy_context(&repo, &tip)?;
+    let snap = meta::read_at_ref_result(&repo, &tip)?.context("missing session metadata")?;
+    let mut claim = Link::new(runtime, session, Some(cwd));
+    claim.owner = Some(owner);
+    claim.agent = Some(agent);
+    claim.branch = Some(branch);
+    claim.session_privacy = snap.session_privacy;
+    claim.materialized_from = Some(tip);
+    claim.baseline_bytes = Some(0);
+    claim.baseline_hash = Some(hex::encode(sha2::Sha256::digest([])));
+    link::write(&store, &claim)?;
+    Ok(history)
 }
 
 /// Injects `AGIT_SESSION` into the launch command.

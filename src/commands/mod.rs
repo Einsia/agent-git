@@ -278,6 +278,11 @@ pub fn terminal_error_code(error: &anyhow::Error, fallback: ExitCode) -> ExitCod
     } else if error.is::<RemoteRequest>()
         || error.chain().any(|cause| {
             cause
+                .downcast_ref::<crate::hub::client::ApiError>()
+                .is_some_and(|api| api.status == 503 && api.kind == "repository_unavailable")
+        })
+        || error.chain().any(|cause| {
+            cause
                 .downcast_ref::<crate::hub::git::AdvertisementUnread>()
                 .is_some_and(|unread| unread.transient)
         })
@@ -1876,6 +1881,13 @@ mod terminal_error_tests {
 
     #[test]
     fn remote_request_context_preserves_authentication_and_does_not_classify_by_words() {
+        let mut busy =
+            crate::hub::client::ApiError::for_test(503, "resource temporarily unavailable");
+        busy.kind = "repository_unavailable".into();
+        assert_eq!(
+            terminal_error_code(&busy.into(), ExitCode::Failure),
+            ExitCode::Network
+        );
         let error = super::remote_request::<()>(Err(anyhow::Error::new(LoginRequired {
             hub: "https://hub.example.test".into(),
             pending: false,

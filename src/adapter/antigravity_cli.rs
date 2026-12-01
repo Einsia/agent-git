@@ -76,6 +76,30 @@ pub(crate) fn hook_transcript(id: &str, reported: &Path, stop: bool) -> Option<P
     Some(filtered)
 }
 
+#[cfg(feature = "cli")]
+pub(crate) fn fresh_handoff(id: &str) -> Result<bool> {
+    let path = transcript_path(id).context("invalid agy conversation id")?;
+    if !path.try_exists()? {
+        return Ok(true);
+    }
+    ensure!(checked_file(&path), "invalid agy transcript location");
+    let bytes =
+        crate::domain::storage::read_bytes_capped(&path, native_snapshot::Limits::default().bytes)?;
+    let mut lines = std::str::from_utf8(&bytes)?.lines();
+    let Some(line) = lines.next() else {
+        return Ok(true);
+    };
+    if lines.next().is_some() {
+        return Ok(false);
+    }
+    let step: Value = serde_json::from_str(line)?;
+    Ok(
+        step["step_index"] == 0
+            && step["source"] == "USER_EXPLICIT"
+            && step["type"] == "USER_INPUT",
+    )
+}
+
 fn index() -> Result<Option<Connection>> {
     let path = home()?.join("conversation_summaries.db");
     if !path.try_exists()? {
@@ -119,6 +143,7 @@ pub(crate) fn user_request(content: &str) -> Option<&str> {
 
 fn parse_steps(text: &str) -> Result<Session> {
     let mut events = Vec::new();
+    let mut awaiting_reply = false;
     for (line, raw) in text.lines().enumerate() {
         let step: Value = serde_json::from_str(raw)?;
         ensure!(native_step(&step), "invalid Antigravity CLI step");
@@ -128,9 +153,17 @@ fn parse_steps(text: &str) -> Result<Session> {
         let stamp = step["created_at"].as_str().map(str::to_owned);
         let content = step["content"].as_str();
         let message = match (step["source"].as_str(), step["type"].as_str()) {
-            (Some("USER_EXPLICIT"), Some("USER_INPUT")) => content
-                .and_then(user_request)
-                .map(|text| (EventKind::UserPrompt, text)),
+            (Some("USER_EXPLICIT"), Some("USER_INPUT")) => {
+                content.and_then(user_request).map(|text| {
+                    let kind = if awaiting_reply {
+                        EventKind::UserInterjection
+                    } else {
+                        EventKind::UserPrompt
+                    };
+                    awaiting_reply = true;
+                    (kind, text)
+                })
+            }
             (Some("MODEL"), Some("PLANNER_RESPONSE")) => {
                 content.map(|text| (EventKind::AssistantReply, text))
             }
@@ -156,6 +189,7 @@ fn parse_steps(text: &str) -> Result<Session> {
                     events.push(event);
                 }
             } else if content.is_some_and(|body| !body.is_empty()) {
+                awaiting_reply = false;
                 events.push(Event::text(EventKind::TurnEnd, "", stamp).at_line(line));
             }
         }
