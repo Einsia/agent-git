@@ -8,6 +8,14 @@ its [GitHub Release](https://github.com/Einsia/agent-git/releases), and the
 
 ## [Unreleased]
 
+## [0.2.72] - 2026-12-01
+
+### Fixed
+
+- After you rename a folder, you can continue its saved Antigravity CLI conversation
+  with `agy` or `agit resume`. New turns are saved on the original local branch but
+  are not automatically uploaded from the renamed folder.
+
 ## [0.2.71] - 2026-12-01
 
 ### Fixed
