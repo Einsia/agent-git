@@ -65,14 +65,42 @@ A shorter or rewritten history cannot advance the ref. Without a local checkpoin
 importer compares the ordered source records against the published LOG. A fork may name
 the archived parent in its header, or carry the same header with a changed runtime ID;
 neither exception skips the body comparison or replaces the archived header. A fresh
-clone of a plain publication has no native header. In that case the source must name
-a runtime instance of the archive, directly or as its parent, and the importer compares
-the records the publication keeps in order. Records omitted by publication are not
+clone of a plain publication has no native header. With an explicit `--onto`, the
+streaming importer verifies every archived record against the source in publication
+order. The archived runtime ID can belong to a distant ancestor or another machine.
+Without an explicit choice, the runtime-instance check also applies. Records omitted by publication are not
 restored into the old commits. A new
 completion without a prompt can continue the last turn without amending the published
 commit. Within an execution, the ordinary Codex parser and turn splitter determine which
 messages start turns. On a detected concurrent file change the scan restarts once, before
 advancing the ref. A persistently changing writer may still need to pause for import.
+
+### Continue or diagnose a large Codex import
+
+Use the local Codex thread ID and the target branch. For a published archive, clone the
+branch first and supply its published commit. For a fresh branch, use `--independent`.
+
+```sh
+agit clone OWNER/REPO@archive --no-bind
+agit import THREAD --from codex --into OWNER/REPO@archive --onto COMMIT --max-executions 10
+agit import THREAD --from codex --into OWNER/REPO@fresh --independent --max-executions 10
+```
+
+Choose one destination. To continue there, omit the lineage choice and repeat the following
+command until it reports no new completed turns. To locate a problem one execution at a time,
+use `--max-executions 1`.
+
+```sh
+agit import THREAD --from codex --into OWNER/REPO@BRANCH --max-executions 10
+```
+
+The streaming importer protects each complete JSON record. Each worker request has its own
+deadline, including windows of a long value. A refused or omitted record stops that execution.
+The error reports the turn and zero-based byte offset in the reconstructed rollout. Earlier
+completed executions can be retained once the scan verifies the source. On retry the importer
+checks the saved tip and prefix digest before appending. A changed archived record still
+requires a different base. For support, the CLI version, OS, error reason, omitted count,
+turn number, byte offset, and last saved byte suffice for initial diagnosis.
 
 On Hub versions with paged transcript support, receive and ordered record pages do not
 require a complete inline rendering. Clients must follow the cursor at one immutable

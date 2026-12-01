@@ -117,6 +117,10 @@ pub struct Args {
     #[arg(long, conflicts_with_all = ["onto", "link_only", "propose_lineage"])]
     pub independent: bool,
 
+    /// Save at most this many completed Codex executions. Repeat on the same branch to continue.
+    #[arg(long, requires_all = ["from", "session", "repo"], conflicts_with_all = ["link_only", "propose_lineage", "privacy", "milestone"])]
+    pub max_executions: Option<std::num::NonZeroUsize>,
+
     /// Adopt a privacy-scrubbed COPY instead of the live transcript: secrets →
     /// [redacted:<rule>], home dir / username / hostname / public IPs get stable
     /// pseudonyms. The copy is a new session id and does not follow the original
@@ -299,6 +303,10 @@ pub fn run_with_output(mut args: Args, json: bool) -> CmdResult {
         Pick::Explained(code) => return Ok(code),
     };
     let other_conversation = warn_other_conversation(found.runtime, &found.session_id);
+    if args.max_executions.is_some() && found.runtime != "codex" {
+        ui::error("--max-executions requires a Codex rollout");
+        return Ok(ExitCode::Usage);
+    }
 
     // ── 3. The name ──
     //
@@ -579,9 +587,17 @@ pub fn run_with_output(mut args: Args, json: bool) -> CmdResult {
                 .clone()
                 .map(|text| (text, args.milestone_turn)),
             args.project_capture,
+            super::commit::CodexImport {
+                explicit_base: args.onto.is_some() && accepted.is_none(),
+                max_executions: args.max_executions.map(|limit| limit.get()),
+            },
         )
     })();
-    if !matches!(outcome, Ok(ExitCode::Ok)) {
+    if !matches!(outcome, Ok(ExitCode::Ok))
+        && !outcome
+            .as_ref()
+            .is_err_and(|error| error.is::<super::commit::CheckpointedImport>())
+    {
         landing.rollback();
         restore_attached();
     }
