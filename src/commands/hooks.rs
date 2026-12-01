@@ -650,6 +650,22 @@ fn ingest_inner(runtime: Option<&str>) -> Option<serde_json::Value> {
     }
     let ev = read_event(runtime)?;
     let rt = runtime_of(runtime, ev.transcript_path.as_deref());
+    if rt == "antigravity-cli"
+        && let Ok(ticket) = std::env::var(super::resume::AGY_HANDOFF)
+    {
+        if ev.source != Source::Startup {
+            return None;
+        }
+        let cwd = std::path::Path::new(ev.cwd.as_deref()?);
+        return Some(
+            match super::resume::accept_agy_handoff(&ticket, &ev.session_id, cwd) {
+                Ok(context) => serde_json::json!({"injectSteps": [{"userMessage": context}]}),
+                Err(error) => {
+                    serde_json::json!({"injectSteps": [{"errorMessage": {"userMessage": format!("AGit did not restore this conversation: {error}")}}]})
+                }
+            },
+        );
+    }
     if side_conversation(rt, &ev) {
         return None;
     }
@@ -1514,6 +1530,16 @@ fn settle_inner(runtime: Option<&str>, await_reply: bool) -> crate::Result<()> {
         return Ok(());
     };
     let rt = runtime_of(runtime, ev.transcript_path.as_deref());
+    if rt == "antigravity-cli"
+        && let Some(recorded) = crate::adapter::antigravity_cli::recorded_workspace(&ev.session_id)
+        && let Some(cwd) = ev.cwd.as_deref()
+        && std::path::Path::new(cwd) != std::path::Path::new(&recorded)
+        && matches!(std::path::Path::new(&recorded).try_exists(), Ok(false))
+    {
+        eprintln!(
+            "agit: agy still associates this conversation with its missing original folder. Folder capture cannot follow it. Restore the original folder to continue that recording, or start a new agy conversation in the enabled folder."
+        );
+    }
     // Claude Code shows a Stop hook's `systemMessage` to the person and does not continue the
     // turn for it; the detached settlement holds no pipe of the runtime and cannot say anything.
     let failure = (!await_reply && rt == "claude-code")

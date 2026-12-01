@@ -38,6 +38,8 @@ struct Claim {
     /// conversation that names it as its origin, and report that one's start either way.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     thread: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    handoff_tip: Option<String>,
 }
 
 fn now_ms() -> u64 {
@@ -78,10 +80,6 @@ pub fn mint(
     start: &str,
     thread: Option<&str>,
 ) -> Result<String> {
-    let dir = launches(store, runtime);
-    crate::infra::config::create_state_dir(&dir)
-        .with_context(|| format!("cannot create {}", dir.display()))?;
-    let id = uuid::Uuid::new_v4().to_string();
     let claim = Claim {
         slug: slug.into(),
         branch: branch.into(),
@@ -89,7 +87,62 @@ pub fn mint(
         created_ms: now_ms(),
         start: start.into(),
         thread: thread.map(str::to_owned),
+        handoff_tip: None,
     };
+    write_claim(store, runtime, claim)
+}
+
+pub fn mint_agy_handoff(
+    store: &Store,
+    slug: &str,
+    branch: &str,
+    cwd: &Path,
+    tip: &str,
+) -> Result<String> {
+    write_claim(
+        store,
+        "antigravity-cli",
+        Claim {
+            slug: slug.to_owned(),
+            branch: branch.to_owned(),
+            cwd: cwd.to_string_lossy().into_owned(),
+            created_ms: now_ms(),
+            start: STARTUP.to_owned(),
+            thread: None,
+            handoff_tip: Some(tip.to_owned()),
+        },
+    )
+}
+
+pub fn take_agy_handoff(
+    store: &Store,
+    id: &str,
+    origin: &Path,
+    session_id: &str,
+) -> Option<(String, String, String)> {
+    let (_, claim) = open_claim(store, "antigravity-cli", id)?;
+    let tip = claim.handoff_tip?;
+    take(
+        store,
+        "antigravity-cli",
+        id,
+        Taker {
+            slug: &claim.slug,
+            branch: &claim.branch,
+            origin,
+            start: STARTUP,
+            session_id,
+            continues: None,
+        },
+    )
+    .then_some((claim.slug, claim.branch, tip))
+}
+
+fn write_claim(store: &Store, runtime: &str, claim: Claim) -> Result<String> {
+    let dir = launches(store, runtime);
+    crate::infra::config::create_state_dir(&dir)
+        .with_context(|| format!("cannot create {}", dir.display()))?;
+    let id = uuid::Uuid::new_v4().to_string();
     let mut temporary = tempfile::NamedTempFile::new_in(&dir)?;
     use std::io::Write as _;
     serde_json::to_writer(&mut temporary, &claim)?;

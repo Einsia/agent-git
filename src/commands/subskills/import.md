@@ -201,6 +201,6 @@ session and records its claim; it is not a read-only preview.
 
 ### New Antigravity CLI text conversations
 
-Run `agit setup --runtime agy` to install the global CLI hooks. Start `agy` in a folder where uploads are enabled to save its turns and tool calls. Use `agit resume owner/repo@branch --as agy` to continue the original conversation on the same computer. Portable installation needs another runtime.
+Run `agit setup --runtime agy` to install the global CLI hooks. Start `agy` in a folder where uploads are enabled to save its turns and tool calls. Use `agit resume owner/repo@branch --as agy` to reopen a local conversation. On a second computer with the hooks installed and no local writer for the branch, the same command starts a new agy conversation with the saved VIEW as context. Its new turns continue the original AGit branch; it does not recreate the first computer's native trajectory.
 
 The legacy `scripts/capture-antigravity-cli.py` helper still produces text-only captures in `$AGIT_HOME/captures/antigravity-cli/`. Import one with `agit import <full-id> --from antigravity-cli --independent --into owner/repo@branch`.

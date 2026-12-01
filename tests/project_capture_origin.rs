@@ -349,4 +349,101 @@ fn agy_continues_the_original_tool_conversation_and_settles_the_resumed_turn_onc
     stop(&payload);
     assert_eq!(lab.meta_at(branch), tip);
     assert_eq!(tip["turn"], 2);
+    let second = Lab::new();
+    second.run(&["init", "qa"]);
+    let clone = agit::domain::repo::Repo::open(second.agit_home.join("repos/me/qa")).unwrap();
+    let dictionary = agit::domain::secret_filter::RepositoryDictionary::open(clone.root()).unwrap();
+    let marker = "Amber. Here is how to grow tea.";
+    dictionary
+        .block_add("test marker", zeroize::Zeroizing::new(marker.into()), false)
+        .unwrap();
+    let protected = dictionary
+        .protect_text(marker, &agit::domain::secret_filter::Matcher::empty())
+        .unwrap()
+        .text;
+    assert!(!protected.contains(marker));
+    let interrupted = concat!(
+        "{\"step_index\":7,\"source\":\"USER_EXPLICIT\",\"type\":\"USER_INPUT\",\"status\":\"DONE\",\"content\":\"<USER_REQUEST>\\nDescribe how to grow tea.\\n</USER_REQUEST>\"}\n",
+        "{\"step_index\":8,\"source\":\"SYSTEM\",\"type\":\"SYSTEM_MESSAGE\",\"status\":\"DONE\",\"content\":\"Background tasks stopped on restart.\"}\n",
+        "{\"step_index\":9,\"source\":\"USER_EXPLICIT\",\"type\":\"USER_INPUT\",\"status\":\"DONE\",\"content\":\"<USER_REQUEST>\\nInclude the marker.\\n</USER_REQUEST>\"}\n",
+        "{\"step_index\":10,\"source\":\"MODEL\",\"type\":\"PLANNER_RESPONSE\",\"status\":\"DONE\",\"content\":\"Amber. Here is how to grow tea.\"}\n",
+    );
+    let missing = "{{AGIT_SECRET_V1:00000000-0000-4000-8000-000000000001:sec_00000000000000000000000000000001}}";
+    let interrupted = interrupted.replace(marker, &format!("{protected} {missing}"));
+    fs::write(&path, format!("{fixture}{interrupted}")).unwrap();
+    stop(&payload);
+    assert_eq!(lab.meta_at(branch)["turn"], 3);
+    let events = adapter.parse(&interrupted).unwrap().events;
+    assert!(events.iter().any(
+        |event| event.kind == agit::adapter::EventKind::UserInterjection
+            && event.text.as_deref() == Some("Include the marker.")
+    ));
+
+    second.run(&["setup", "--runtime", "agy"]);
+    clone
+        .git(&[
+            "fetch",
+            repo.root().to_str().unwrap(),
+            &format!("refs/heads/{branch}:refs/heads/{branch}"),
+        ])
+        .unwrap();
+    let launch = second
+        .command()
+        .args([
+            "resume",
+            &format!("me/qa@{branch}"),
+            "--as",
+            "agy",
+            "--no-launch",
+        ])
+        .output()
+        .unwrap();
+    assert!(launch.status.success(), "{launch:?}");
+    let diagnostic = String::from_utf8(launch.stderr).unwrap();
+    assert!(diagnostic.contains("no local dictionary entry"));
+    let prepared = String::from_utf8(launch.stdout).unwrap();
+    assert!(!prepared.contains(marker) && !diagnostic.contains(marker));
+    let ticket = prepared
+        .split_once("AGIT_AGY_HANDOFF=")
+        .unwrap()
+        .1
+        .split(';')
+        .next()
+        .unwrap()
+        .trim_matches('\'');
+    let new_path = second
+        .home
+        .join(".gemini/antigravity-cli/brain")
+        .join(IMPORTED)
+        .join(".system_generated/logs/transcript.jsonl");
+    let start = |cwd: &std::path::Path| {
+        let mut child = second
+            .command()
+            .args(["hooks", "ingest", "--runtime", "agy"])
+            .env("AGIT_AGY_HANDOFF", ticket)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        serde_json::to_writer(child.stdin.take().unwrap(), &serde_json::json!({"conversationId":IMPORTED,"workspacePaths":[cwd],"transcriptPath":new_path,"hookEventName":"SessionStart"})).unwrap();
+        serde_json::from_slice::<serde_json::Value>(&child.wait_with_output().unwrap().stdout)
+            .unwrap()
+    };
+    assert!(start(&lab.work)["injectSteps"][0]["userMessage"].is_null());
+    let context = start(&second.work);
+    assert!(
+        context["injectSteps"][0]["userMessage"]
+            .as_str()
+            .unwrap()
+            .contains(&format!("{marker} {missing}"))
+    );
+    assert!(start(&second.work)["injectSteps"][0]["userMessage"].is_null());
+    fs::create_dir_all(new_path.parent().unwrap()).unwrap();
+    fs::write(
+        new_path,
+        fixture.lines().take(4).collect::<Vec<_>>().join("\n") + "\n",
+    )
+    .unwrap();
+    second.run(&["commit", &format!("me/qa@{branch}")]);
+    assert_eq!(second.meta_at(branch)["turn"], 4);
 }
