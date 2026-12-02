@@ -8,6 +8,19 @@ its [GitHub Release](https://github.com/Einsia/agent-git/releases), and the
 
 ## [Unreleased]
 
+## [0.2.73] - 2026-12-02
+
+### Added
+
+- From the Hub or Feishu `/run`, you can start a text conversation with
+  Antigravity CLI (`agy`) or resume one by its session ID. Replies stream as
+  they arrive, and tool requests that need permission are denied.
+
+### Fixed
+
+- After an `agy` device restarts, saved conversations remain discoverable by
+  their original session IDs so they can be resumed without duplicate turns.
+
 ## [0.2.72] - 2026-12-01
 
 ### Fixed
