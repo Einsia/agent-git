@@ -1890,7 +1890,7 @@ impl LocalSessionSnapshot {
             // decides launching only. If it gated discovery, a daemon started with a minimal PATH
             // (a desktop app's or a service manager's) would list none of them and answer every
             // watch of one with "no local session".
-            if !adapter.installable() {
+            if adapter.capability() == crate::adapter::Capability::ImportOnly {
                 continue;
             }
             for root in &roots {
@@ -2028,6 +2028,63 @@ fn bounded_local_gist(
 mod discovery_preview_tests {
     use super::*;
     use std::io::{Cursor, Read};
+
+    #[test]
+    fn agy_remains_addressable_only_from_its_workspace_after_restart() {
+        const CHILD: &str = "AGIT_RC_AGY_DISCOVERY_HOME";
+        let Some(home) = std::env::var_os(CHILD).map(std::path::PathBuf::from) else {
+            let home = tempfile::tempdir().unwrap();
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "rc::daemon::sessions::discovery_preview_tests::agy_remains_addressable_only_from_its_workspace_after_restart"])
+                .env(CHILD, home.path())
+                .env("HOME", home.path())
+                .env("USERPROFILE", home.path())
+                .env("AGIT_HOME", home.path().join("agit"))
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{output:?}");
+            assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed;"));
+            return;
+        };
+        let native = "00000000-0000-4000-8000-000000000001";
+        let transcript = crate::adapter::antigravity_cli::transcript_path(native).unwrap();
+        std::fs::create_dir_all(transcript.parent().unwrap()).unwrap();
+        std::fs::write(transcript, []).unwrap();
+        let project = home.join("project");
+        let other = home.join("other");
+        std::fs::create_dir(&project).unwrap();
+        std::fs::create_dir(&other).unwrap();
+        let project = project.canonicalize().unwrap();
+        let db = rusqlite::Connection::open(
+            crate::adapter::antigravity_cli::home()
+                .unwrap()
+                .join("conversation_summaries.db"),
+        )
+        .unwrap();
+        db.execute_batch("CREATE TABLE conversation_summaries(conversation_id TEXT, workspace_uris TEXT, parent_conversation_id TEXT, title TEXT, last_modified_time TEXT)").unwrap();
+        let uri = url::Url::from_file_path(&project).unwrap();
+        db.execute(
+            "INSERT INTO conversation_summaries VALUES (?, ?, '', 'conversation', '')",
+            [native, &serde_json::json!([uri.as_str()]).to_string()],
+        )
+        .unwrap();
+        for (root, expected) in [(&project, true), (&other, false)] {
+            let snapshot = LocalSessionSnapshot {
+                roots: policy::CanonicalRoots::from_untrusted([root.clone()]),
+                supervised: Default::default(),
+            };
+            for purpose in [LocalSessionScan::Listing, LocalSessionScan::Locate] {
+                let rows = snapshot.clone().scan(purpose);
+                let row = rows.iter().find(|row| {
+                    row.runtime == "antigravity-cli" && row.runtime_session_id == native
+                });
+                assert_eq!(
+                    row.map(|row| Path::new(&row.cwd)),
+                    expected.then_some(project.as_path())
+                );
+            }
+        }
+    }
 
     #[cfg(unix)]
     #[test]
