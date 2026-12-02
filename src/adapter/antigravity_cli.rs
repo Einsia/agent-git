@@ -64,7 +64,7 @@ pub(crate) fn path_id(path: &Path) -> Option<&str> {
     .then_some(id)
 }
 
-#[cfg(feature = "cli")]
+#[cfg(any(feature = "cli", feature = "rc"))]
 pub(crate) fn hook_transcript(id: &str, reported: &Path, stop: bool) -> Option<PathBuf> {
     let filtered = transcript_path(id)?;
     if reported != filtered && reported != filtered.with_file_name("transcript_full.jsonl") {

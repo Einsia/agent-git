@@ -496,6 +496,8 @@ fn capture_existing(target: &Target<'_>, cache: &Cache) -> crate::Result<Snapsho
     } else {
         let path = if target.context.is_some() {
             target.source_path(native)?
+        } else if *runtime == "antigravity-cli" {
+            crate::rc::harness::agy::validate_resume(native, std::path::Path::new(cwd))?
         } else {
             crate::adapter::get(runtime)?
                 .resolve(native, Some(std::path::Path::new(cwd)))

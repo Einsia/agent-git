@@ -30,6 +30,7 @@
 //! snapshots. Keeping those two jobs apart is what guarantees the live view and
 //! the committed history can never disagree.
 
+pub(super) mod agy;
 pub mod claude_code;
 #[cfg(unix)]
 pub mod claude_native;
@@ -755,6 +756,9 @@ impl AnyDriver {
             "opencode" => Ok(AnyDriver::OpenCode(Box::new(
                 opencode::OpenCodeDriver::launch(spec).await?,
             ))),
+            agy::RUNTIME => Ok(AnyDriver::OpenCode(Box::new(
+                opencode::OpenCodeDriver::launch_acp(spec, true).await?,
+            ))),
             // An unrecognized runtime never even built a command line, so
             // **provably** no process started.
             other => Err(proc::LaunchError::not_spawned(anyhow::anyhow!(
@@ -769,7 +773,7 @@ impl AnyDriver {
             #[cfg(unix)]
             AnyDriver::ClaudeNative(_) => "claude-code",
             AnyDriver::Codex(_) => "codex",
-            AnyDriver::OpenCode(_) => "opencode",
+            AnyDriver::OpenCode(driver) => driver.runtime(),
         }
     }
 
@@ -1172,6 +1176,7 @@ pub fn capability_of(runtime: &str) -> RuntimeCapability {
         "claude-code" => claude_code::capability(),
         "codex" => codex::capability(),
         "opencode" => opencode::capability(),
+        agy::RUNTIME => agy::capability(),
         other => RuntimeCapability {
             runtime: other.to_string(),
             available: false,
@@ -1196,6 +1201,7 @@ pub fn drivable() -> Vec<RuntimeCapability> {
         claude_code::capability(),
         codex::capability(),
         opencode::capability(),
+        agy::capability(),
     ]
 }
 
@@ -1424,7 +1430,7 @@ mod tests {
         let d = drivable();
         assert_eq!(
             d.iter().map(|c| c.runtime.as_str()).collect::<Vec<_>>(),
-            vec!["claude-code", "codex", "opencode"]
+            vec!["claude-code", "codex", "opencode", "antigravity-cli"]
         );
         assert!(
             d.iter().all(|c| c.interrupt),

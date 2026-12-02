@@ -412,7 +412,7 @@ fn machine_description(
     rpc_features: &[String],
     diagnostic_log: Option<&std::path::Path>,
 ) -> serde_json::Value {
-    let mut description = serde_json::json!({"protocol_version":1,"authority":"local-owner","machine":machine,"instance_id":instance,"epoch":1,"workspace_id":WORKSPACE,"capabilities":capabilities,"max_frame_bytes":MAX_FRAME,"history":{"version":2,"runtimes":["codex","claude-code","opencode"],"snapshot":true}});
+    let mut description = serde_json::json!({"protocol_version":1,"authority":"local-owner","machine":machine,"instance_id":instance,"epoch":1,"workspace_id":WORKSPACE,"capabilities":capabilities,"max_frame_bytes":MAX_FRAME,"history":{"version":2,"runtimes":["codex","claude-code","opencode","antigravity-cli"],"snapshot":true}});
     description["build_id"] = serde_json::json!(build_id);
     description["agit_version"] = serde_json::json!(env!("CARGO_PKG_VERSION"));
     description["rpc_features"] = serde_json::json!(rpc_features);

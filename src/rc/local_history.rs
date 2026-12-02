@@ -102,7 +102,10 @@ fn with_target<T>(
         })
         .unwrap_or(session);
     ensure!(
-        matches!(runtime, "codex" | "claude-code" | "opencode"),
+        matches!(
+            runtime,
+            "codex" | "claude-code" | "opencode" | "antigravity-cli"
+        ),
         Failure::Unsupported
     );
     ensure!(
@@ -1198,6 +1201,26 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn agy_history_is_empty_before_first_input_only_for_a_live_new_launch() {
+        let root = tempfile::tempdir().unwrap();
+        let native = uuid::Uuid::new_v4().to_string();
+        let params = json!({"session_id": native, "runtime":"antigravity-cli", "cwd":root.path()});
+        let roster = super::super::roster::Roster::default();
+        let read = || read_with_roster(params.clone(), &roster, &mut Timings::default());
+        assert!(is_missing(&read().unwrap_err()));
+        let (_sender, confinement) = tokio::sync::watch::channel(crate::rc::Confinement {
+            roots: crate::rc::policy::CanonicalRoots::from_untrusted([root.path().to_owned()]),
+            ..Default::default()
+        });
+        let info = serde_json::from_value(json!({"session_id":native,"workspace_id":"local-owner","runtime":"antigravity-cli","status":"idle","last_seq":0,"created_at":"now","updated_at":"now"})).unwrap();
+        let launch = initial::Launch::new(&info, root.path(), 1, confinement);
+        launch.bind(Some(native), None);
+        let page = read().unwrap();
+        assert_eq!(page["items"], json!([]));
+        assert_eq!(page["has_more"], false);
     }
 
     /// Only a live new launch can distinguish an unwritten transcript from lost history.

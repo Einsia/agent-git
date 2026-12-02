@@ -14,6 +14,7 @@ fn engine() -> (tempfile::TempDir, OpenCodeEngine) {
     )
     .unwrap();
     let engine = OpenCodeEngine {
+        agy_profile: None,
         proc: Proc::spawn("cat", &[], &cwd, &[]).unwrap(),
         spec: LaunchSpec {
             cwd,
@@ -258,6 +259,30 @@ async fn foreign_approvals_and_ambiguous_prompt_outcomes_cannot_accept_input() {
             ..
         }
     )));
+    engine.proc.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn agy_denies_device_tools_without_offering_a_remote_approval() {
+    let (root, mut engine) = engine();
+    engine.agy_profile = Some(root);
+    engine.start_turn("start a text turn").await;
+    let _prompt = output(&mut engine).await;
+    engine
+        .frame(permission(json!(17), "ses_owned"))
+        .await
+        .unwrap();
+    assert_eq!(
+        output(&mut engine).await,
+        json!({"jsonrpc":"2.0","id":17,"result":{"outcome":{"outcome":"cancelled"}}})
+    );
+    assert!(engine.approvals.is_empty());
+    assert!(
+        engine
+            .events
+            .iter()
+            .any(|event| matches!(event, HarnessEvent::Notice { text } if text.contains("denied")))
+    );
     engine.proc.shutdown().await.unwrap();
 }
 
