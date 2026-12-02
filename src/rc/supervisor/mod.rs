@@ -3476,7 +3476,10 @@ impl Session {
                 // which would deadlock a no-prompt recovery behind the daemon's
                 // Drive gate. Claude therefore uses the internal command-loop
                 // barrier above; Codex continues to require native evidence.
-                if matches!(self.info.runtime.as_str(), "codex" | "opencode") {
+                if matches!(
+                    self.info.runtime.as_str(),
+                    "codex" | "opencode" | "antigravity-cli"
+                ) {
                     self.sync_turn_guard(TurnGuardBarrier::Ready).await;
                 }
                 self.drain_transcript().await;

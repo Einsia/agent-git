@@ -46,6 +46,7 @@ enum Command {
 }
 
 pub struct OpenCodeDriver {
+    agy: bool,
     commands: mpsc::Sender<Command>,
     events: mpsc::Receiver<HarnessEvent>,
     shared: Arc<Mutex<Shared>>,
@@ -55,13 +56,18 @@ pub struct OpenCodeDriver {
 
 impl OpenCodeDriver {
     pub async fn launch(spec: LaunchSpec) -> Result<Self, LaunchError> {
-        let engine = OpenCodeEngine::launch(spec).await?;
+        Self::launch_acp(spec, false).await
+    }
+
+    pub(super) async fn launch_acp(spec: LaunchSpec, agy: bool) -> Result<Self, LaunchError> {
+        let engine = OpenCodeEngine::launch(spec, agy).await?;
         let (commands, receiver) = mpsc::channel(16);
         let (sender, events) = mpsc::channel(32);
         let shared = Arc::new(Mutex::new(Shared::default()));
         let task_shared = shared.clone();
         let task = tokio::spawn(run_engine(engine, receiver, sender, task_shared));
         Ok(Self {
+            agy,
             commands,
             events,
             shared,
@@ -79,7 +85,17 @@ impl OpenCodeDriver {
     }
 
     pub fn transcript_path(&self) -> Option<PathBuf> {
-        None
+        self.agy
+            .then(|| crate::adapter::antigravity_cli::transcript_path(&self.runtime_thread_id()?))
+            .flatten()
+    }
+
+    pub(super) fn runtime(&self) -> &'static str {
+        if self.agy {
+            super::agy::RUNTIME
+        } else {
+            "opencode"
+        }
     }
 
     pub fn take_snapshot(&mut self) -> Option<NativeSnapshot> {
@@ -318,7 +334,7 @@ async fn run_engine(
         }
     }
     engine.proc.shutdown().await?;
-    if engine.session.is_some() {
+    if engine.session.is_some() && engine.agy_profile.is_none() {
         // A stopped native writer cannot append rows after the exit snapshot is captured.
         let bytes = match tokio::time::timeout(FINAL_SNAPSHOT_TIMEOUT, engine.read_snapshot()).await {
             Ok(Ok(())) => Ok(engine.snapshot.take().expect("read native snapshot")),
@@ -373,6 +389,7 @@ enum Phase {
 }
 
 struct OpenCodeEngine {
+    agy_profile: Option<tempfile::TempDir>,
     proc: Proc,
     spec: LaunchSpec,
     agent: String,
@@ -440,21 +457,60 @@ fn agent_config(mut config: Value, agent: &str) -> crate::Result<Value> {
 }
 
 impl OpenCodeEngine {
-    pub async fn launch(spec: LaunchSpec) -> Result<Self, LaunchError> {
+    pub async fn launch(spec: LaunchSpec, agy: bool) -> Result<Self, LaunchError> {
         if spec.effective_mode() != PermissionMode::Default {
             return Err(LaunchError::not_spawned(anyhow::anyhow!(
-                "OpenCode RC supports only the default permission mode"
+                "This ACP runtime supports only the default permission mode"
             )));
         }
         let agent = format!("agit-rc-{}", uuid::Uuid::new_v4().simple());
-        let env = launch_env(&spec, &agent).map_err(LaunchError::not_spawned)?;
-        let args = ["acp", "--hostname", "127.0.0.1", "--port", "0", "--cwd"]
-            .into_iter()
-            .map(String::from)
-            .chain([spec.cwd.to_string_lossy().into_owned()])
-            .collect::<Vec<_>>();
-        let proc = Proc::spawn_strict_json("opencode", &args, &spec.cwd, &env)?;
+        let (proc, agy_profile) = if agy {
+            if !super::agy::capability().available || spec.model.is_some() || spec.effort.is_some()
+            {
+                return Err(LaunchError::not_spawned(anyhow::anyhow!(
+                    "agy RC requires a supported device runtime and the device's default model settings"
+                )));
+            }
+            if let Some(id) = spec.resume_from.as_deref() {
+                super::agy::validate_resume(id, &spec.cwd).map_err(LaunchError::not_spawned)?;
+            }
+            let profile = super::agy::profile().map_err(LaunchError::not_spawned)?;
+            let name = profile
+                .path()
+                .file_name()
+                .expect("temporary directory name")
+                .to_string_lossy()
+                .into_owned();
+            let args = [
+                "acp".into(),
+                "--stdio".into(),
+                "--include-default-customizations=false".into(),
+                "--cli_dir_name".into(),
+                name,
+            ];
+            (
+                Proc::spawn_strict_json(
+                    "agy",
+                    &args,
+                    &spec.cwd,
+                    &super::lineage_env(spec.agit_session.as_ref()),
+                )?,
+                Some(profile),
+            )
+        } else {
+            let env = launch_env(&spec, &agent).map_err(LaunchError::not_spawned)?;
+            let args = ["acp", "--hostname", "127.0.0.1", "--port", "0", "--cwd"]
+                .into_iter()
+                .map(String::from)
+                .chain([spec.cwd.to_string_lossy().into_owned()])
+                .collect::<Vec<_>>();
+            (
+                Proc::spawn_strict_json("opencode", &args, &spec.cwd, &env)?,
+                None,
+            )
+        };
         let mut driver = Self {
+            agy_profile,
             proc,
             spec,
             agent,
@@ -594,6 +650,10 @@ impl OpenCodeEngine {
         &mut self,
         patch: Option<&super::models::ModelPatch>,
     ) -> crate::Result<Value> {
+        anyhow::ensure!(
+            self.agy_profile.is_none(),
+            "agy RC uses the device's model settings"
+        );
         anyhow::ensure!(self.phase == Phase::Ready, "OpenCode is still opening");
         if let Some(patch) = patch {
             anyhow::ensure!(
@@ -640,6 +700,9 @@ impl OpenCodeEngine {
     }
 
     async fn read_snapshot(&mut self) -> crate::Result<()> {
+        if self.agy_profile.is_some() {
+            return Ok(());
+        }
         let id = self
             .session
             .clone()
@@ -668,7 +731,16 @@ impl OpenCodeEngine {
         self.phase = Phase::Ready;
         self.events.push_back(HarnessEvent::Ready {
             runtime_thread_id: self.session.clone().expect("opened session"),
-            transcript_path: None,
+            transcript_path: if self.agy_profile.is_some() {
+                Some(
+                    crate::adapter::antigravity_cli::transcript_path(
+                        self.session.as_deref().unwrap_or_default(),
+                    )
+                    .ok_or_else(|| anyhow::anyhow!("agy returned an invalid session ID"))?,
+                )
+            } else {
+                None
+            },
         });
         Ok(())
     }
@@ -800,6 +872,11 @@ impl OpenCodeEngine {
         if let Some(method) = frame["method"].as_str() {
             let params = &frame["params"];
             if method == "session/request_permission" {
+                if self.agy_profile.is_some() {
+                    self.cancel_permission(frame["id"].clone()).await?;
+                    self.events.push_back(HarnessEvent::Notice { text: "Tool denied: agy remote text sessions cannot confirm device permissions.".into() });
+                    return Ok(());
+                }
                 return self.permission(&frame).await;
             }
             if frame.get("id").is_some() {
@@ -886,6 +963,9 @@ impl OpenCodeEngine {
                         })?;
                         super::validate_native_turn_id(id).map_err(|e| anyhow::anyhow!("{e}"))?;
                         self.session = Some(id.into());
+                    }
+                    if self.agy_profile.is_some() {
+                        return self.ready().await;
                     }
                     self.phase = Phase::Mode;
                     self.phase_request = self
