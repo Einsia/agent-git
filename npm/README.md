@@ -10,7 +10,7 @@ conversation without enabling its folder.
 To continue your published agy branch on another device, set up agy there,
 run `agit clone owner/repo` and then `agit resume owner/repo@branch --as agy`.
 For remote control, run `agit rc start --detach` on the device where agy is signed in.
-Choose Antigravity CLI in Hub Workspaces or use `/new` in your personal Feishu bot.
+Choose Antigravity CLI in Hub Workspaces or send `/run` to your personal Feishu bot.
 Return to a Feishu conversation with `/sessions`. Open it in Hub to approve or deny a tool request.
 
 ```sh
