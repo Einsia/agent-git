@@ -156,6 +156,7 @@ impl std::fmt::Display for Withheld {
                 Some(Reason::LockBusy | Reason::StoreBusy) => {
                     "the privacy worker or dictionary is unavailable"
                 }
+                Some(Reason::StoreAccess) => crate::domain::privacy::pending::STORE_ACCESS_STEP,
                 Some(Reason::Backoff) => "the privacy worker is waiting after a failure",
                 Some(Reason::SpawnFailed) => "the privacy worker could not start",
                 Some(Reason::ProtocolError) => {

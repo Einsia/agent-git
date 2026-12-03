@@ -554,6 +554,13 @@ impl std::fmt::Display for Pending {
                 super::pending::SOURCE_INCOMPLETE_STEP
             );
         }
+        if self.reason == Some(Reason::StoreAccess) {
+            return write!(
+                f,
+                "privacy check pending (store_access); nothing was committed; {}",
+                super::pending::STORE_ACCESS_STEP
+            );
+        }
         write!(
             f,
             "privacy check pending ({}); nothing was committed, and the next attempt tries again",
@@ -583,6 +590,7 @@ pub fn reason_name(reason: Option<Reason>) -> &'static str {
         Some(Reason::ProtocolError) => "protocol_error",
         Some(Reason::Oversize) => "oversize",
         Some(Reason::StoreBusy) => "store_busy",
+        Some(Reason::StoreAccess) => "store_access",
         Some(Reason::SourceIncomplete) => "source_incomplete",
         Some(Reason::FindingsCap) => "findings_cap",
         Some(Reason::DeviceRules) => "device_rules",
@@ -1765,6 +1773,11 @@ pub fn manage(
     }
     let input = Zeroizing::new(serde_json::to_string(&command)?);
     let outcome = transform(repo, &input, Mode::Manage);
+    ensure!(
+        outcome.reason != Some(Reason::StoreAccess),
+        "{}",
+        super::pending::STORE_ACCESS_STEP
+    );
     ensure!(
         outcome.status == Status::Complete,
         "privacy management is temporarily unavailable; recording and upload remain available"

@@ -5057,9 +5057,53 @@ fn an_upload_the_privacy_check_holds_back_shows_in_status_until_it_lands() {
     assert_eq!(listed[0]["reason"], "legacy_rules", "{listed}");
 
     fs::remove_file(&vault).unwrap();
+    #[cfg(windows)]
+    {
+        use agit::domain::privacy::{keys, storage::private_directory};
+        let owner = keys::owner(&hub.base, "account-1").unwrap();
+        let account = keys::owner_directory(&home.join("privacy"), &owner);
+        let directories = [account.join("keys"), account.join("dictionary")];
+        let acl = |path: &Path, args: &[&str]| {
+            assert_success(
+                &Command::new("icacls")
+                    .arg(path)
+                    .args(args)
+                    .output()
+                    .unwrap(),
+            );
+        };
+        for directory in &directories {
+            private_directory(directory).unwrap();
+        }
+        acl(&account, &["/grant", "*S-1-1-0:(OI)(CI)(IO)R"]);
+        for directory in &directories {
+            acl(directory, &["/inheritance:e"]);
+        }
+        let diagnostic = run(&["secrets", "status"]);
+        assert!(!diagnostic.status.success());
+        let message = String::from_utf8_lossy(&diagnostic.stderr);
+        for directory in &directories {
+            assert!(message.contains(directory.to_str().unwrap()), "{message}");
+        }
+        for _ in 0..3 {
+            let held = run(&["__push-automatic", "alice/app@talk"]);
+            assert_eq!(held.status.code(), Some(7), "{held:?}");
+            assert_eq!(
+                waits(&run(&["status", "--json"]))[0]["reason"],
+                "store_access"
+            );
+            assert_eq!(hub.posts.load(Ordering::Acquire), posts);
+        }
+        for directory in &directories {
+            acl(directory, &["/inheritance:r"]);
+        }
+        acl(&account, &["/remove:g", "*S-1-1-0"]);
+        assert_success(&run(&["secrets", "status"]));
+    }
     // A preview sends nothing, so the wait stays.
     assert_success(&run(&["--yes", "push", "--dry-run", "alice/app@talk"]));
     assert_eq!(hub.posts.load(Ordering::Acquire), posts);
+    #[cfg(not(windows))]
     assert_eq!(waits(&run(&["status", "--json"])), listed);
     assert_success(&run(&["__push-automatic", "alice/app@talk"]));
     assert_eq!(
