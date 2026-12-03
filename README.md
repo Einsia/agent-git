@@ -73,7 +73,7 @@ the original local branch; enabling uploads at the new path does not authorize
 automatic upload of that existing conversation.
 
 To use agy remotely, run `agit rc start --detach` on the device where agy is signed in.
-Choose Antigravity CLI when starting a conversation in Hub Workspaces, or send `/new` to
+Choose Antigravity CLI when starting a conversation in Hub Workspaces, or send `/run` to
 your personal Feishu bot. Use `/sessions` in Feishu to return to the same conversation.
 When agy asks to run a tool, open that conversation in Hub to allow it once or deny it.
 
