@@ -8,6 +8,15 @@ its [GitHub Release](https://github.com/Einsia/agent-git/releases), and the
 
 ## [Unreleased]
 
+## [0.2.76] - 2026-12-04
+
+### Fixed
+
+- On Windows, the privacy service now distinguishes between a directory access
+  denial and lock contention. A denial surfaces actionable guidance on
+  inspecting and correcting the directory's security settings; contention still
+  triggers the existing retry path.
+
 ## [0.2.75] - 2026-12-03
 
 ### Fixed
