@@ -8,6 +8,14 @@ its [GitHub Release](https://github.com/Einsia/agent-git/releases), and the
 
 ## [Unreleased]
 
+## [0.2.74] - 2026-12-03
+
+### Added
+
+- Remote Control can steer active `agy` sessions, change supported model and
+  permission modes, run session-specific commands, and request one-time tool
+  approvals through native controls.
+
 ## [0.2.73] - 2026-12-02
 
 ### Added
