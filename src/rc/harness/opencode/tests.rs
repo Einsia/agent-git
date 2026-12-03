@@ -48,6 +48,9 @@ fn engine() -> (tempfile::TempDir, OpenCodeEngine) {
         exited: false,
         config_options: vec![],
         pending_config: None,
+        slash_commands: None,
+        steering: None,
+        opening_settings: VecDeque::new(),
     };
     (root, engine)
 }
@@ -263,7 +266,48 @@ async fn foreign_approvals_and_ambiguous_prompt_outcomes_cannot_accept_input() {
 }
 
 #[tokio::test]
-async fn agy_denies_device_tools_without_offering_a_remote_approval() {
+async fn agy_steering_preserves_streamed_output_before_handoff_and_completes_only_the_replacement()
+{
+    let (root, mut engine) = engine();
+    engine.agy_profile = Some(root);
+    engine.proc.shutdown().await.unwrap();
+    let script = r#"import json
+def emit(**fields):
+    print(json.dumps(dict(jsonrpc='2.0', **fields)), flush=True)
+def chunk(text):
+    emit(method='session/update', params=dict(sessionId='ses_owned', update=dict(sessionUpdate='agent_message_chunk', content=dict(type='text', text=text))))
+first = json.loads(input())['id']
+chunk('first')
+second = json.loads(input())['id']
+for index in range(40): chunk(str(index))
+emit(id=first, result=dict(stopReason='end_turn'))
+emit(id=second, result=dict(stopReason='end_turn', usage={}))
+"#;
+    engine.proc = Proc::spawn(
+        "python3",
+        &["-u".into(), "-c".into(), script.into()],
+        &engine.spec.cwd,
+        &[],
+    )
+    .unwrap();
+    let mut driver = OpenCodeDriver::from_engine(engine);
+    tokio::time::timeout(Duration::from_secs(5), async {
+        assert_eq!(driver.start_turn("one").await, TurnStartDispatch::Awaiting);
+        assert!(matches!(driver.next_event().await, Some(HarnessEvent::TurnStartResolved(TurnStartOutcome::Accepted { .. }))));
+        assert!(matches!(driver.next_event().await, Some(HarnessEvent::Delta { text, .. }) if text == "first"));
+        assert!(matches!(driver.steer("two").await, SteerDispatch::Awaiting));
+        for index in 0..40 {
+            assert!(matches!(driver.next_event().await, Some(HarnessEvent::Delta { text, .. }) if text == index.to_string()));
+        }
+        assert!(matches!(driver.next_event().await, Some(HarnessEvent::SteerResolved(Ok(Delivery::Immediate)))));
+        assert!(matches!(driver.next_event().await, Some(HarnessEvent::TurnCompleted { outcome: TurnOutcome::Ok, .. })));
+        assert!(matches!(driver.next_event().await, Some(HarnessEvent::Exited { .. })));
+    }).await.expect("steering must not block the consumer of the bounded output channel");
+    driver.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn agy_denial_selects_only_the_requested_native_option() {
     let (root, mut engine) = engine();
     engine.agy_profile = Some(root);
     engine.start_turn("start a text turn").await;
@@ -272,16 +316,31 @@ async fn agy_denies_device_tools_without_offering_a_remote_approval() {
         .frame(permission(json!(17), "ses_owned"))
         .await
         .unwrap();
+    let card = engine
+        .events
+        .iter()
+        .find_map(|event| match event {
+            HarnessEvent::Approval(card) => Some(card),
+            _ => None,
+        })
+        .unwrap();
+    assert!(card.requires_owner && !card.can_allow_for_session);
+    let reply = ApprovalResponse {
+        approval_id: card.approval_id.clone(),
+        session_id: card.session_id.clone(),
+        decision: ApprovalDecision::Deny,
+        scope: ApprovalScope::Once,
+        message: None,
+        answers: None,
+        by: None,
+    };
+    assert!(matches!(
+        engine.answer_approval(&reply).await,
+        ApprovalOutcome::Applied { .. }
+    ));
     assert_eq!(
         output(&mut engine).await,
-        json!({"jsonrpc":"2.0","id":17,"result":{"outcome":{"outcome":"cancelled"}}})
-    );
-    assert!(engine.approvals.is_empty());
-    assert!(
-        engine
-            .events
-            .iter()
-            .any(|event| matches!(event, HarnessEvent::Notice { text } if text.contains("denied")))
+        json!({"jsonrpc":"2.0","id":17,"result":{"outcome":{"outcome":"selected","optionId":"reject"}}})
     );
     engine.proc.shutdown().await.unwrap();
 }

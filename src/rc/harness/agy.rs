@@ -11,25 +11,36 @@ pub(super) fn capability() -> RuntimeCapability {
         runtime: RUNTIME.into(),
         available: version.as_deref() == Some("1.5.21"),
         version,
-        steer: None,
+        steer: Some(crate::protocol::Delivery::Immediate),
         interrupt: true,
-        approvals: false,
+        approvals: true,
         partial_messages: true,
         resume: true,
         commands: vec![],
         commands_omitted: 0,
-        permission_modes: vec![PermissionMode::Default],
-        permission_switch: None,
+        permission_modes: vec![PermissionMode::Default, PermissionMode::Plan],
+        permission_switch: Some(crate::protocol::PermissionApply::Immediate),
     }
 }
 
 pub(super) fn profile() -> crate::Result<tempfile::TempDir> {
     let home = crate::adapter::antigravity_cli::home()?;
     std::fs::create_dir_all(&home)?;
-    let mut settings = json!({"toolPermission":"strict", "permissions":{"deny":["read_file(*)","write_file(*)","command(*)","mcp(*)","read_url(*)","execute_url(*)"]}});
+    let mut settings = json!({"toolPermission":"strict", "agentMode":""});
     let path = home.join("settings.json");
     if path.try_exists()? {
         let original: Value = serde_json::from_reader(std::fs::File::open(path)?)?;
+        if let Some(permissions) = original.get("permissions") {
+            ensure!(permissions.is_object(), "invalid agy permission rules");
+            for field in ["deny", "ask"] {
+                if let Some(rules) = permissions.get(field) {
+                    settings["permissions"][field] = rules.clone();
+                }
+            }
+        }
+        if let Some(sandbox) = original.get("enableTerminalSandbox") {
+            settings["enableTerminalSandbox"] = sandbox.clone();
+        }
         for field in ["modelProvider", "model"] {
             if let Some(value) = original[field].as_str() {
                 settings[field] = json!(value);

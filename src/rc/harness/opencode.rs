@@ -3,8 +3,8 @@
 use super::proc::{LaunchError, Line, Proc};
 use super::{
     ApprovalOutcome, HarnessEvent, LaunchSpec, PermissionModeChangeError,
-    PermissionModeChangeResult, TurnOutcome, TurnStartConfirmation, TurnStartDispatch,
-    TurnStartOutcome,
+    PermissionModeChangeResult, SteerDispatch, TurnOutcome, TurnStartConfirmation,
+    TurnStartDispatch, TurnStartOutcome,
 };
 use crate::protocol::{
     ApprovalDecision, ApprovalKind, ApprovalRequest, ApprovalResponse, ApprovalScope, Delivery,
@@ -32,10 +32,15 @@ struct Shared {
     session: Option<String>,
     snapshot: Option<NativeSnapshot>,
     approvals: usize,
+    commands: Option<Value>,
+    mode: Option<PermissionMode>,
+    active: bool,
 }
 
 enum Command {
     Start(String, oneshot::Sender<TurnStartDispatch>),
+    Steer(String, oneshot::Sender<crate::Result<()>>),
+    Mode(PermissionMode, oneshot::Sender<PermissionModeChangeResult>),
     Interrupt(oneshot::Sender<crate::Result<()>>),
     Approve(ApprovalResponse, oneshot::Sender<ApprovalOutcome>),
     Model(
@@ -61,19 +66,24 @@ impl OpenCodeDriver {
 
     pub(super) async fn launch_acp(spec: LaunchSpec, agy: bool) -> Result<Self, LaunchError> {
         let engine = OpenCodeEngine::launch(spec, agy).await?;
+        Ok(Self::from_engine(engine))
+    }
+
+    fn from_engine(engine: OpenCodeEngine) -> Self {
+        let agy = engine.agy_profile.is_some();
         let (commands, receiver) = mpsc::channel(16);
         let (sender, events) = mpsc::channel(32);
         let shared = Arc::new(Mutex::new(Shared::default()));
         let task_shared = shared.clone();
         let task = tokio::spawn(run_engine(engine, receiver, sender, task_shared));
-        Ok(Self {
+        Self {
             agy,
             commands,
             events,
             shared,
             task: Some(task),
             shutdown_failure: None,
-        })
+        }
     }
 
     pub fn runtime_thread_id(&self) -> Option<String> {
@@ -126,10 +136,42 @@ impl OpenCodeDriver {
         })
     }
 
-    pub async fn steer(&mut self, _message: &str) -> crate::Result<Delivery> {
-        anyhow::bail!(
-            "OpenCode RC cannot steer an active turn; interrupt it or wait for completion"
-        )
+    pub async fn steer(&mut self, message: &str) -> SteerDispatch {
+        if !self.agy {
+            return SteerDispatch::Resolved(Err(anyhow::anyhow!(
+                "OpenCode RC cannot steer an active turn; interrupt it or wait for completion"
+            )));
+        }
+        let (send, receive) = oneshot::channel();
+        if self
+            .commands
+            .send(Command::Steer(message.into(), send))
+            .await
+            .is_err()
+        {
+            return SteerDispatch::Resolved(Err(anyhow::anyhow!("agy control plane has ended")));
+        }
+        match receive.await {
+            Ok(Ok(())) => SteerDispatch::Awaiting,
+            Ok(Err(error)) => SteerDispatch::Resolved(Err(error)),
+            Err(_) => {
+                SteerDispatch::Resolved(Err(anyhow::anyhow!("agy steering outcome is unknown")))
+            }
+        }
+    }
+
+    pub fn native_commands(&self) -> crate::Result<Value> {
+        anyhow::ensure!(self.agy, "OpenCode does not offer remote commands");
+        self.shared
+            .lock()
+            .expect("ACP metadata lock")
+            .commands
+            .clone()
+            .ok_or_else(|| anyhow::anyhow!("agy has not reported its commands yet"))
+    }
+
+    pub fn has_active_turn(&self) -> bool {
+        self.agy && self.shared.lock().expect("ACP metadata lock").active
     }
 
     pub async fn interrupt(&mut self) -> crate::Result<()> {
@@ -194,16 +236,30 @@ impl OpenCodeDriver {
     }
 
     pub fn permission_mode(&self) -> PermissionMode {
-        PermissionMode::Default
+        self.shared
+            .lock()
+            .expect("ACP metadata lock")
+            .mode
+            .unwrap_or(PermissionMode::Default)
     }
 
     pub async fn set_permission_mode(
         &mut self,
-        _mode: PermissionMode,
+        mode: PermissionMode,
     ) -> PermissionModeChangeResult {
-        Err(PermissionModeChangeError::refused(
-            "OpenCode RC permission mode cannot be changed",
-        ))
+        if !self.agy || !matches!(mode, PermissionMode::Default | PermissionMode::Plan) {
+            return Err(PermissionModeChangeError::refused(
+                "This ACP session does not support that permission mode",
+            ));
+        }
+        let (send, receive) = oneshot::channel();
+        self.commands
+            .send(Command::Mode(mode, send))
+            .await
+            .map_err(|_| PermissionModeChangeError::refused("agy control plane has ended"))?;
+        receive.await.map_err(|_| {
+            PermissionModeChangeError::outcome_unknown("agy mode change outcome is unknown")
+        })?
     }
 
     pub async fn next_event(&mut self) -> Option<HarnessEvent> {
@@ -252,6 +308,11 @@ async fn run_engine(
                 });
             }
             state.approvals = engine.approvals.len();
+            state.active = engine.turn.is_some();
+            if let Some(commands) = &engine.slash_commands {
+                state.commands = Some(json!({"commands":commands,"authoritative":true}));
+            }
+            state.mode = engine.agy_mode();
         }
         let input = if !engine.events.is_empty() {
             tokio::select! {
@@ -268,6 +329,8 @@ async fn run_engine(
             }
             let deadline = if engine.phase != Phase::Ready {
                 Some(engine.deadline)
+            } else if let Some((_, deadline)) = engine.steering {
+                Some(deadline)
             } else {
                 engine
                     .turn
@@ -286,6 +349,18 @@ async fn run_engine(
             Input::Command(Some(Command::Start(message, reply))) => {
                 if !reply.is_closed() {
                     let result = engine.start_turn(&message).await;
+                    let _ = reply.send(result);
+                }
+            }
+            Input::Command(Some(Command::Steer(message, reply))) => {
+                if !reply.is_closed() {
+                    let _ = reply.send(engine.steer(&message).await);
+                }
+            }
+            Input::Command(Some(Command::Mode(mode, reply))) => {
+                if !reply.is_closed() {
+                    let result = engine.change_mode(mode).await;
+                    shared.lock().expect("ACP metadata lock").mode = engine.agy_mode();
                     let _ = reply.send(result);
                 }
             }
@@ -325,6 +400,7 @@ async fn run_engine(
                     engine.events.push_back(event);
                 }
                 Some(Line::Eof) | None => {
+                    engine.fail_pending_steer();
                     engine.exited = true;
                     engine.events.push_back(HarnessEvent::Exited {
                         code: engine.proc.wait().await,
@@ -385,6 +461,7 @@ enum Phase {
     Open,
     Mode,
     Model,
+    AgySettings,
     Ready,
 }
 
@@ -407,6 +484,9 @@ struct OpenCodeEngine {
     exited: bool,
     config_options: Vec<Value>,
     pending_config: Option<u64>,
+    slash_commands: Option<Vec<crate::protocol::SlashCommand>>,
+    steering: Option<(u64, Instant)>,
+    opening_settings: VecDeque<(&'static str, String)>,
 }
 
 fn launch_env(spec: &LaunchSpec, agent: &str) -> crate::Result<Vec<(String, String)>> {
@@ -458,17 +538,17 @@ fn agent_config(mut config: Value, agent: &str) -> crate::Result<Value> {
 
 impl OpenCodeEngine {
     pub async fn launch(spec: LaunchSpec, agy: bool) -> Result<Self, LaunchError> {
-        if spec.effective_mode() != PermissionMode::Default {
+        let mode = spec.effective_mode();
+        if !(mode == PermissionMode::Default || agy && mode == PermissionMode::Plan) {
             return Err(LaunchError::not_spawned(anyhow::anyhow!(
                 "This ACP runtime supports only the default permission mode"
             )));
         }
         let agent = format!("agit-rc-{}", uuid::Uuid::new_v4().simple());
         let (proc, agy_profile) = if agy {
-            if !super::agy::capability().available || spec.model.is_some() || spec.effort.is_some()
-            {
+            if !super::agy::capability().available {
                 return Err(LaunchError::not_spawned(anyhow::anyhow!(
-                    "agy RC requires a supported device runtime and the device's default model settings"
+                    "agy RC requires a supported device runtime"
                 )));
             }
             if let Some(id) = spec.resume_from.as_deref() {
@@ -509,6 +589,24 @@ impl OpenCodeEngine {
                 None,
             )
         };
+        let mut opening_settings = VecDeque::new();
+        if agy {
+            opening_settings.push_back((
+                "mode",
+                if mode == PermissionMode::Plan {
+                    "plan"
+                } else {
+                    "default"
+                }
+                .into(),
+            ));
+            if let Some(model) = &spec.model {
+                opening_settings.push_back(("model", model.clone()));
+            }
+            if let Some(effort) = &spec.effort {
+                opening_settings.push_back(("thought_level", effort.clone()));
+            }
+        }
         let mut driver = Self {
             agy_profile,
             proc,
@@ -528,6 +626,9 @@ impl OpenCodeEngine {
             exited: false,
             config_options: vec![],
             pending_config: None,
+            slash_commands: None,
+            steering: None,
+            opening_settings,
         };
         if driver
             .request(
@@ -571,6 +672,81 @@ impl OpenCodeEngine {
             .find(|option| option["id"] == id && option["type"] == "select")
     }
 
+    fn agy_mode(&self) -> Option<PermissionMode> {
+        self.agy_profile.as_ref()?;
+        match self.config("mode")?["currentValue"].as_str()? {
+            "plan" => Some(PermissionMode::Plan),
+            "default" => Some(PermissionMode::Default),
+            _ => None,
+        }
+    }
+
+    async fn change_mode(&mut self, mode: PermissionMode) -> PermissionModeChangeResult {
+        let native = match mode {
+            PermissionMode::Plan => "plan",
+            PermissionMode::Default => "default",
+            _ => {
+                return Err(PermissionModeChangeError::refused(
+                    "agy tool confirmation cannot be disabled",
+                ));
+            }
+        };
+        if self.phase != Phase::Ready
+            || self.turn.is_some()
+            || self.pending_config.is_some()
+            || self.agy_mode().is_none()
+        {
+            return Err(PermissionModeChangeError::refused(
+                "Wait for an idle agy session before changing mode",
+            ));
+        }
+        self.config_request("mode", native)
+            .await
+            .map_err(|err| PermissionModeChangeError::outcome_unknown(err.to_string()))?;
+        if self.agy_mode() != Some(mode) {
+            return Err(PermissionModeChangeError::outcome_unknown(
+                "agy did not confirm the requested mode",
+            ));
+        }
+        Ok(crate::protocol::PermissionApply::Immediate)
+    }
+
+    fn supported_prompt(&self, message: &str) -> bool {
+        let Some(command) = message.trim_start().strip_prefix('/') else {
+            return true;
+        };
+        let name = command.split_whitespace().next().unwrap_or_default();
+        self.agy_profile.is_some()
+            && self
+                .slash_commands
+                .as_ref()
+                .is_some_and(|commands| commands.iter().any(|entry| entry.name == name))
+    }
+
+    async fn steer(&mut self, message: &str) -> crate::Result<()> {
+        if self.agy_profile.is_none()
+            || !self
+                .turn
+                .as_ref()
+                .is_some_and(|turn| turn.accepted && !turn.cancelling)
+            || self.steering.is_some()
+            || !self.approvals.is_empty()
+            || !self.supported_prompt(message)
+        {
+            anyhow::bail!(
+                "agy cannot steer this input while idle, stopping, or awaiting confirmation"
+            );
+        }
+        let id = self
+            .request(
+                "session/prompt",
+                json!({"sessionId":self.session,"prompt":[{"type":"text","text":message}]}),
+            )
+            .await?;
+        self.steering = Some((id, Instant::now() + ACCEPTANCE_TIMEOUT));
+        Ok(())
+    }
+
     fn capture_config(&mut self, value: &Value) {
         if let Some(options) = value["configOptions"].as_array() {
             self.config_options = options.clone();
@@ -595,13 +771,21 @@ impl OpenCodeEngine {
             output
         }
         let model = self.config("model");
-        let effort = self.config("effort");
+        let effort = self.config(self.effort_id());
         let efforts = options(effort);
         let ready = self.pending_config.is_none();
         json!({"model":model.map(|v| &v["currentValue"]),"effort":effort.map(|v| &v["currentValue"]),
             "effort_known":effort.is_some() && ready,"models":options(model),"efforts":efforts,"pending":null,"settings_unknown":!ready,"applied":"immediate",
             "capabilities":{"model":model.is_some() && ready,"effort":effort.is_some() && ready,
                 "reset_model":false,"reset_effort":efforts.iter().any(|v| v["id"] == "default")}})
+    }
+
+    fn effort_id(&self) -> &'static str {
+        if self.agy_profile.is_some() {
+            "thought_level"
+        } else {
+            "effort"
+        }
     }
 
     async fn config_request(&mut self, id: &str, value: &str) -> crate::Result<()> {
@@ -650,10 +834,6 @@ impl OpenCodeEngine {
         &mut self,
         patch: Option<&super::models::ModelPatch>,
     ) -> crate::Result<Value> {
-        anyhow::ensure!(
-            self.agy_profile.is_none(),
-            "agy RC uses the device's model settings"
-        );
         anyhow::ensure!(self.phase == Phase::Ready, "OpenCode is still opening");
         if let Some(patch) = patch {
             anyhow::ensure!(
@@ -678,7 +858,7 @@ impl OpenCodeEngine {
                 )
             } else {
                 (
-                    "effort",
+                    self.effort_id(),
                     patch
                         .effort
                         .as_ref()
@@ -745,6 +925,33 @@ impl OpenCodeEngine {
         Ok(())
     }
 
+    async fn open_agy(&mut self) -> crate::Result<()> {
+        while let Some((id, value)) = self.opening_settings.front().cloned() {
+            let config = self
+                .config(id)
+                .ok_or_else(|| anyhow::anyhow!("agy did not advertise {id}"))?;
+            if config["currentValue"] == value {
+                self.opening_settings.pop_front();
+                continue;
+            }
+            anyhow::ensure!(
+                config["options"]
+                    .as_array()
+                    .is_some_and(|rows| rows.iter().any(|row| row["value"] == value)),
+                "agy does not offer the requested {id}"
+            );
+            self.phase = Phase::AgySettings;
+            self.phase_request = self
+                .request(
+                    "session/set_config_option",
+                    json!({"sessionId":self.session,"configId":id,"value":value}),
+                )
+                .await?;
+            return Ok(());
+        }
+        self.ready().await
+    }
+
     pub async fn start_turn(&mut self, message: &str) -> TurnStartDispatch {
         let refused = |message: &str| {
             TurnStartDispatch::Resolved(TurnStartOutcome::RetryableNotAccepted {
@@ -759,9 +966,10 @@ impl OpenCodeEngine {
                 message: "OpenCode already has an active prompt".into(),
             });
         }
-        if message.trim_start().starts_with('/') {
+        if !self.supported_prompt(message) {
             return TurnStartDispatch::Resolved(TurnStartOutcome::ExplicitRefusal {
-                message: "OpenCode RC accepts text prompts; native slash commands are not available remotely".into(), retained_mode: None,
+                message: "This ACP session does not advertise that remote command".into(),
+                retained_mode: None,
             });
         }
         if self.next_id == u64::MAX {
@@ -872,11 +1080,6 @@ impl OpenCodeEngine {
         if let Some(method) = frame["method"].as_str() {
             let params = &frame["params"];
             if method == "session/request_permission" {
-                if self.agy_profile.is_some() {
-                    self.cancel_permission(frame["id"].clone()).await?;
-                    self.events.push_back(HarnessEvent::Notice { text: "Tool denied: agy remote text sessions cannot confirm device permissions.".into() });
-                    return Ok(());
-                }
                 return self.permission(&frame).await;
             }
             if frame.get("id").is_some() {
@@ -890,6 +1093,27 @@ impl OpenCodeEngine {
                 anyhow::bail!("OpenCode update belongs to another session");
             }
             let update = &params["update"];
+            if self.agy_profile.is_some() && update["sessionUpdate"] == "available_commands_update"
+            {
+                let commands = update["availableCommands"]
+                    .as_array()
+                    .ok_or_else(|| anyhow::anyhow!("agy returned an invalid command catalog"))?
+                    .iter()
+                    .filter_map(|row| {
+                        let name = row["name"].as_str()?.trim_start_matches('/');
+                        if name.is_empty() || name.len() > 128 || name.contains(char::is_whitespace)
+                        {
+                            return None;
+                        }
+                        Some(crate::protocol::SlashCommand {
+                            name: name.into(),
+                            description: row["description"].as_str().map(String::from),
+                            argument_hint: row["input"]["hint"].as_str().map(String::from),
+                        })
+                    })
+                    .collect();
+                self.slash_commands = Some(super::bounded_commands(commands).0);
+            }
             if update["sessionUpdate"] == "config_option_update" {
                 self.capture_config(update);
             }
@@ -965,7 +1189,7 @@ impl OpenCodeEngine {
                         self.session = Some(id.into());
                     }
                     if self.agy_profile.is_some() {
-                        return self.ready().await;
+                        return self.open_agy().await;
                     }
                     self.phase = Phase::Mode;
                     self.phase_request = self
@@ -989,9 +1213,43 @@ impl OpenCodeEngine {
                     }
                 }
                 Phase::Model => self.ready().await?,
+                Phase::AgySettings => {
+                    let (key, value) = self
+                        .opening_settings
+                        .pop_front()
+                        .expect("pending agy setting");
+                    anyhow::ensure!(
+                        self.config(key)
+                            .is_some_and(|config| config["currentValue"] == value),
+                        "agy did not confirm its opening {key}"
+                    );
+                    self.open_agy().await?;
+                }
                 Phase::Ready => unreachable!(),
             }
             return Ok(());
+        }
+        if let Some((next, _)) = self.steering {
+            if id == next && frame.get("error").is_some() {
+                self.steering = None;
+                self.events
+                    .push_back(HarnessEvent::SteerResolved(Err(format!(
+                        "agy refused the steering prompt: {}",
+                        frame["error"]["message"]
+                    ))));
+                return Ok(());
+            }
+            if self.turn.as_ref().is_some_and(|turn| turn.request_id == id)
+                && frame["result"]["stopReason"] == "end_turn"
+                && frame["result"].get("usage").is_none()
+            {
+                self.steering = None;
+                self.turn.as_mut().expect("matched turn").request_id = next;
+                self.events
+                    .push_back(HarnessEvent::SteerResolved(Ok(Delivery::Immediate)));
+                return Ok(());
+            }
+            anyhow::bail!("agy steering outcome is unknown; reconnect before retrying");
         }
         let Some(turn) = &self.turn else {
             anyhow::bail!("OpenCode returned a response without an active prompt");
@@ -1109,7 +1367,16 @@ impl OpenCodeEngine {
         Ok(())
     }
 
+    fn fail_pending_steer(&mut self) {
+        if self.steering.take().is_some() {
+            self.events.push_back(HarnessEvent::SteerResolved(Err(
+                "agy steering outcome is unknown".into(),
+            )));
+        }
+    }
+
     fn fatal(&mut self, message: &str) -> HarnessEvent {
+        self.fail_pending_steer();
         self.exited = true;
         HarnessEvent::ProtocolInvariant {
             message: message.into(),
