@@ -8,6 +8,13 @@ its [GitHub Release](https://github.com/Einsia/agent-git/releases), and the
 
 ## [Unreleased]
 
+## [0.2.75] - 2026-12-03
+
+### Fixed
+
+- The CLI help and documentation now point Feishu users to `/run` to start a
+  new task and `/sessions` to resume an existing conversation.
+
 ## [0.2.74] - 2026-12-03
 
 ### Added
