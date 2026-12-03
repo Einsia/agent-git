@@ -59,6 +59,34 @@ a string or review the rule before retrying. Encoded JSON strings can use the ex
 whole-carrier mapping, preserving their exact scalar types without a storage format change.
 Native control flags and counters retain their schema semantics.
 
+### Repeated `store_busy` before upload
+
+`store_busy` does not identify a lock holder. A competing SQLite writer can
+prevent a new recovery mapping from being committed; so can a full journal,
+even when no other process is running. The worker also uses this reason when
+it cannot finish loading the store. An idle worker with an open connection
+is not evidence of an active write transaction. The presence of a `-wal` or
+`-shm` file does not establish one either.
+
+On Windows, run `agit secrets status` under the account that runs the upload.
+`store_access` means the worker was denied access to a private directory,
+not that another command holds a lock. An inherited grant to another group
+can prevent caching the account key or opening the dictionary, even if the
+current user can write there. In Properties > Security > Advanced, inspect
+the named paths. Keep the current owner and required system access; remove
+unintended access, including inherited grants to sandbox groups, from the
+affected private state. Do not loosen access on the parent. Recheck status
+and `agit secrets review`, then retry the original commit or push.
+
+If another command is saving, let it finish, then retry the original upload
+once. If it still fails, record the CLI version on the affected machine, OS,
+failure time and time zone, the privacy reason from `agit status`, and whether
+an RC process or concurrent save was active. Report available disk space and
+any read-only filesystem error, not session text or journal contents. Do not
+delete the journal or its sidecars, grant wider access, or switch to an empty
+`AGIT_HOME` to force an upload: the original store contains recovery mappings
+and privacy rules.
+
 ## Units larger than one request
 
 A request to the worker carries at most `MAX_UNIT_BYTES`. Larger units are divided before they

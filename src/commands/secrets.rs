@@ -133,6 +133,8 @@ pub fn run(args: Args) -> CmdResult {
             json_output = json;
         }
         Action::Status { json } => {
+            #[cfg(windows)]
+            crate::domain::privacy::worker::check_status_directories()?;
             command.action = "status".into();
             json_output = json;
             report = Report::Status;

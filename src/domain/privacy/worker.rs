@@ -798,6 +798,38 @@ fn frozen_hydration(request: &Request) -> crate::Result<Outcome> {
     })
 }
 
+#[cfg(windows)]
+pub(crate) fn check_status_directories() -> crate::Result<()> {
+    let root = keys::root()?;
+    let hub = crate::infra::config::hub_url();
+    let credential = crate::infra::credentials::load(&hub);
+    let (dictionary, owner) = route(&root, &hub, credential.as_ref())?;
+    let directories = owner
+        .map(|owner| keys::owner_directory(&root, &owner).join("keys"))
+        .into_iter()
+        .chain([dictionary]);
+    let mut issues = Vec::new();
+    for directory in directories {
+        match crate::infra::windows_security::validate_path(&directory, true, true) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
+                issues.push(format!("{} (private access denied)", directory.display()));
+            }
+            Err(error) => {
+                return Err(error)
+                    .with_context(|| format!("cannot inspect {}", directory.display()));
+            }
+        }
+    }
+    ensure!(
+        issues.is_empty(),
+        "Windows privacy directory check failed: {}. Inspect Properties > Security > Advanced for the listed paths. Keep your ownership and required system access; remove unintended grants (including inherited group reads). Keep existing keys and journal, then retry `agit secrets status` and the original command.",
+        issues.join("; ")
+    );
+    Ok(())
+}
+
 fn status() -> crate::Result<Outcome> {
     let root = keys::root()?;
     let hub = crate::infra::config::hub_url();
@@ -1192,17 +1224,26 @@ fn serve(clock: Instant, deadline: &AtomicU64) -> crate::Result<()> {
                 Ordering::Release,
             );
         }
-        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            execute(&request, &mut loaded)
+        use super::projector::Reason;
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            execute(&request, &mut loaded).map_err(|_error| {
+                #[cfg(windows)]
+                if _error.is::<storage::DirectoryAccess>() {
+                    return Reason::StoreAccess;
+                }
+                Reason::StoreBusy
+            })
         }))
-        .ok()
-        .and_then(Result::ok)
-        .unwrap_or_else(|| {
-            loaded = None;
-            let mut outcome = Outcome::skipped(&request.text);
-            outcome.reason = Some(super::projector::Reason::StoreBusy);
-            outcome
-        });
+        .unwrap_or(Err(Reason::StoreBusy));
+        let outcome = match result {
+            Ok(outcome) => outcome,
+            Err(reason) => {
+                loaded = None;
+                let mut outcome = Outcome::skipped(&request.text);
+                outcome.reason = Some(reason);
+                outcome
+            }
+        };
         let encoded = Zeroizing::new(serde_json::to_vec(&Response {
             id: request.id,
             outcome,

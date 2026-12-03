@@ -69,6 +69,7 @@ pub enum Reason {
     Oversize,
     /// The worker could not read or write its dictionary store.
     StoreBusy,
+    StoreAccess,
     /// The worker applied only the part of the policy this device could load.
     SourceIncomplete,
     /// One field held more findings than a single pass replaces.

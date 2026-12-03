@@ -43,8 +43,8 @@ if ($Suite -ne 'unit') {
     foreach ($test in $suites.integration) {
         $cargoArgs += @('--test', $test)
     }
-    $cargoArgs += @('--test', 'import_lineage_preview')
-    $filters += '(kind(test) & (not binary(=import_lineage_preview) | test(=codex_preview_bounds_parent_reads_and_reports_stream_limits)))'
+    $cargoArgs += @('--test', 'import_lineage_preview', '--test', 'privacy_push')
+    $filters += '(kind(test) & (not binary(=import_lineage_preview) | test(=codex_preview_bounds_parent_reads_and_reports_stream_limits)) & (not binary(=privacy_push) | test(=an_upload_the_privacy_check_holds_back_shows_in_status_until_it_lands)))'
 }
 $cargoArgs += @('-E', ($filters -join ' | '))
 if ($Suite -ne 'integration') {

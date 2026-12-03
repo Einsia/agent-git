@@ -31,6 +31,11 @@ pub struct Store {
     owner: Option<Owner>,
 }
 
+#[cfg(windows)]
+#[derive(Debug, thiserror::Error)]
+#[error("cannot access the private Windows directory {0}")]
+pub(super) struct DirectoryAccess(std::path::PathBuf);
+
 pub fn private_directory(path: &Path) -> crate::Result<()> {
     if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty())
         && !parent.exists()
@@ -53,7 +58,12 @@ pub fn private_directory(path: &Path) -> crate::Result<()> {
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700))?;
     }
     #[cfg(windows)]
-    crate::infra::windows_security::private_directory(path)?;
+    if let Err(error) = crate::infra::windows_security::private_directory(path) {
+        if error.kind() == std::io::ErrorKind::PermissionDenied {
+            return Err(anyhow::Error::new(error).context(DirectoryAccess(path.to_owned())));
+        }
+        return Err(error.into());
+    }
     #[cfg(not(any(unix, windows)))]
     anyhow::bail!("private privacy storage is unavailable on this platform");
     Ok(())

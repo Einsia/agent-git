@@ -93,12 +93,15 @@ pub fn worker_unavailable(reason: &str) -> bool {
 /// What to do when a [`worker_unavailable`] wait keeps recurring.
 pub const WORKER_UNAVAILABLE_STEP: &str = "if it keeps failing, run `agit doctor`";
 
+pub const STORE_ACCESS_STEP: &str = "Windows denied private storage access; run `agit secrets status` to check directory permissions before retrying";
+
 /// Generic incompleteness can be bounded progress or a dependency no retry repairs.
 pub const SOURCE_INCOMPLETE_STEP: &str = "the local privacy check is incomplete; if this keeps recurring, run `agit doctor` and `agit secrets status --json` on this computer and resolve any reported account, key or rule problem before retrying. These checks may not identify every cause; waiting or restarting alone may not resolve it";
 
 /// Diagnostic or repair steps for a wait, including failures that can also recover on retry.
 pub fn steps(reason: &str) -> Option<Vec<String>> {
     match reason {
+        "store_access" => Some(vec![STORE_ACCESS_STEP.into()]),
         "source_incomplete" => Some(vec![SOURCE_INCOMPLETE_STEP.into()]),
         "device_rules" => Some(super::service::unreadable_rule_hints().unwrap_or_else(|_| {
             vec!["run `agit doctor` to see which privacy rules cannot be read".into()]
