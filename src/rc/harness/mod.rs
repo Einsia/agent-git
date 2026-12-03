@@ -809,7 +809,7 @@ impl AnyDriver {
             Self::Codex(driver) => driver.has_active_turn(),
             #[cfg(unix)]
             Self::ClaudeNative(driver) => driver.has_active_turn(),
-            Self::OpenCode(_) => false,
+            Self::OpenCode(driver) => driver.has_active_turn(),
         }
     }
 
@@ -893,7 +893,7 @@ impl AnyDriver {
         match self {
             Self::Codex(driver) => SteerDispatch::Resolved(driver.steer(message).await),
             Self::ClaudeCode(driver) => SteerDispatch::Resolved(driver.steer(message).await),
-            Self::OpenCode(driver) => SteerDispatch::Resolved(driver.steer(message).await),
+            Self::OpenCode(driver) => driver.steer(message).await,
             #[cfg(unix)]
             Self::ClaudeNative(driver) => driver.steer(message),
         }
@@ -1008,6 +1008,7 @@ impl AnyDriver {
         match self {
             Self::Codex(driver) => driver.runtime_command(name, arguments).await,
             Self::ClaudeCode(driver) => driver.runtime_command(name, arguments).await,
+            Self::OpenCode(driver) if name == "commands" => driver.native_commands(),
             #[cfg(unix)]
             Self::ClaudeNative(driver) => driver.runtime_command(name, arguments).await,
             _ => anyhow::bail!("This command is not available through the runtime control channel"),
