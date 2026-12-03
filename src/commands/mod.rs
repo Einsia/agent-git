@@ -1583,7 +1583,10 @@ pub enum Commands {
     #[command(hide = true)]
     Mcp(mcp::Args),
 
-    /// Remote control: manage this device and its peer/Cloud connections.
+    /// Remote control for Claude Code, Codex, OpenCode and Antigravity CLI (agy).
+    ///
+    /// Run `agit rc start --detach` on the device, then choose a runtime in Hub Workspaces
+    /// or use `/new` in your personal Feishu bot. Open Hub to approve or deny tool requests.
     Rc(rc::Args),
 }
 
