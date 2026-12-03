@@ -7,8 +7,12 @@ description: Start and manage owner-authorized remote agent sessions.
 
 AgentGit RC is the remote-control surface in Hub Workspaces and personal Feishu task groups.
 A conversation runs on its selected device in its selected project folder.
-Remote control does not support Antigravity CLI (`agy`). To continue a saved agy
-conversation on another device, use [`agit resume --as agy`](resume.md) there.
+For Antigravity CLI (`agy`), start a conversation from Hub Workspaces or `/new` in
+Feishu. Use `/sessions` in Feishu to select its number and continue. RC does not
+attach to an agy terminal that is already running. In Hub, use the model and
+approval menus, attach a file, or send `/compact` to shorten the conversation context.
+Send a follow-up while agy writes, or use Stop to interrupt the reply.
+For a tool request in Feishu, open the conversation in Hub and choose Allow once or Deny.
 
 ## Choose another folder
 

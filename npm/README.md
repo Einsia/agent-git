@@ -9,7 +9,9 @@ cannot enable a new folder; use `agit import <full-id> --from agy` to save a
 conversation without enabling its folder.
 To continue your published agy branch on another device, set up agy there,
 run `agit clone owner/repo` and then `agit resume owner/repo@branch --as agy`.
-This starts a local conversation with the saved context, not a remote-control session.
+For remote control, run `agit rc start --detach` on the device where agy is signed in.
+Choose Antigravity CLI in Hub Workspaces or use `/new` in your personal Feishu bot.
+Return to a Feishu conversation with `/sessions`. Open it in Hub to approve or deny a tool request.
 
 ```sh
 npx -y create-agit@latest          # one-shot install: binary + skills/hooks/MCP

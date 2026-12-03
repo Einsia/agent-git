@@ -70,7 +70,12 @@ After renaming a folder on the same device, use `agy --conversation <id>` (the
 native ID from `agy conversations list`) or
 `agit resume owner/repo@branch --as agy --cwd <new-folder>`. New turns stay on
 the original local branch; enabling uploads at the new path does not authorize
-automatic upload of that existing conversation. AGit remote control does not support agy.
+automatic upload of that existing conversation.
+
+To use agy remotely, run `agit rc start --detach` on the device where agy is signed in.
+Choose Antigravity CLI when starting a conversation in Hub Workspaces, or send `/new` to
+your personal Feishu bot. Use `/sessions` in Feishu to return to the same conversation.
+When agy asks to run a tool, open that conversation in Hub to allow it once or deny it.
 
 ## Install
 
