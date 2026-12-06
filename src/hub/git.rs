@@ -1064,7 +1064,24 @@ fn run_for_identity(
     let fetches = fetches(args);
     let args = without_maintenance(args);
     let transport = TransportIdentity::new(dir, &args, identity)?;
-    let outcome = run_transport(dir, &args, &transport)?;
+    let mut outcome = run_transport(dir, &args, &transport)?;
+    if !outcome.ok()
+        && fetches
+        && args.contains(&"--refetch")
+        && let [url] = transport.urls.as_slice()
+        && outcome.stderr.lines().any(|line| {
+            line.strip_prefix("error: RPC failed; ")
+                .is_some_and(|rpc| rpc.starts_with("curl 92 HTTP/2 "))
+        })
+        && outcome.http_status().is_none()
+    {
+        crate::ui::warning(
+            "the HTTP/2 stream failed; retrying the repair fetch once over HTTP/1.1",
+        );
+        let protocol = format!("http.{url}.version=HTTP/1.1");
+        let retry = [&["-c", &protocol][..], &args].concat();
+        outcome = run_transport(dir, &retry, &transport)?;
+    }
     if fetches
         && outcome.ok()
         && let Some(dir) = dir

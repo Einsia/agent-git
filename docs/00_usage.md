@@ -948,6 +948,9 @@ top of that history. The repair restores what the Hub has and names what only th
 agit doctor --repair-objects alice/payments
 ```
 
+If Git reports an HTTP/2 stream error, doctor retries the same fetch once over HTTP/1.1.
+It keeps the configured proxy and does not change Git settings for other commands.
+
 Commits that never reached the Hub cannot come back. The repair lists them, and with your
 confirmation (or `--yes`) moves a branch that stays unreadable to
 `refs/agit/damaged/<branch>-<tip>`, so the session continues from its last published turn. A
