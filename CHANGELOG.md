@@ -8,6 +8,13 @@ its [GitHub Release](https://github.com/Einsia/agent-git/releases), and the
 
 ## [Unreleased]
 
+## [0.2.77] - 2026-12-06
+
+### Fixed
+
+- If an HTTP/2 stream resets while `agit doctor --repair-objects` fetches missing
+  objects, the command retries the fetch once over HTTP/1.1.
+
 ## [0.2.76] - 2026-12-04
 
 ### Fixed
