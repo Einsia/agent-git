@@ -285,6 +285,18 @@ impl TransportIdentity {
         hub: &str,
         agent_id: Option<&str>,
     ) -> Result<Self> {
+        Self::with_client(dir, args, hub, agent_id, || {
+            super::Client::for_stored_hub(hub)
+        })
+    }
+
+    fn with_client(
+        dir: Option<&Path>,
+        args: &[&str],
+        hub: &str,
+        agent_id: Option<&str>,
+        client: impl FnOnce() -> super::Client,
+    ) -> Result<Self> {
         let command_index = args
             .iter()
             .position(|arg| matches!(*arg, "clone" | "fetch" | "push" | "pull" | "ls-remote"))
@@ -344,7 +356,7 @@ impl TransportIdentity {
         } else {
             None
         };
-        let client = (!urls.is_empty()).then(|| super::Client::for_stored_hub(hub));
+        let client = (!urls.is_empty()).then(client);
         Ok(Self {
             client,
             urls,
@@ -1064,11 +1076,60 @@ fn run_for_identity(
     let fetches = fetches(args);
     let args = without_maintenance(args);
     let transport = TransportIdentity::new(dir, &args, identity)?;
+    let outcome = run_transport(dir, &args, &transport)?;
+    if fetches
+        && outcome.ok()
+        && let Some(dir) = dir
+    {
+        crate::domain::privacy_git::schedule_compaction(dir);
+    }
+    Ok(outcome)
+}
+
+pub(crate) fn refetch_objects(repo: &Repo, owner: &str, name: &str) -> Result<()> {
+    let dir = Some(repo.root());
+    let client = super::Client::from_env();
+    let identity = super::identity::resolve_transport_target(repo, &client, owner, name)?;
+    let fetch = TagFetch::prepare(
+        repo,
+        &[
+            "fetch",
+            "--refetch",
+            "--no-recurse-submodules",
+            "--prune",
+            "origin",
+            "--tags",
+        ],
+    );
+    let mut args = without_maintenance(&fetch.args());
+    let transport = TransportIdentity::with_client(
+        dir,
+        &args,
+        &identity.hub,
+        Some(&identity.agent_id),
+        || client,
+    )?;
+    let idle = format!(
+        "http.lowSpeedTime={}",
+        super::transport::IDLE_TIMEOUT.as_secs()
+    );
+    if let [url] = transport.urls.as_slice() {
+        for (key, setting) in [
+            ("http.lowSpeedLimit", "http.lowSpeedLimit=1"),
+            ("http.lowSpeedTime", idle.as_str()),
+        ] {
+            if repo
+                .git_opt(&["config", "--get-urlmatch", key, url])
+                .is_none()
+            {
+                args.splice(0..0, ["-c", setting]);
+            }
+        }
+    }
     let mut outcome = run_transport(dir, &args, &transport)?;
     if !outcome.ok()
-        && fetches
-        && args.contains(&"--refetch")
         && let [url] = transport.urls.as_slice()
+        && !looks_like_auth_failure(&outcome.stderr)
         && outcome.stderr.lines().any(|line| {
             line.strip_prefix("error: RPC failed; ")
                 .is_some_and(|rpc| rpc.starts_with("curl 92 HTTP/2 "))
@@ -1082,13 +1143,10 @@ fn run_for_identity(
         let retry = [&["-c", &protocol][..], &args].concat();
         outcome = run_transport(dir, &retry, &transport)?;
     }
-    if fetches
-        && outcome.ok()
-        && let Some(dir) = dir
-    {
-        crate::domain::privacy_git::schedule_compaction(dir);
-    }
-    Ok(outcome)
+    fetch.report();
+    anyhow::ensure!(outcome.ok(), "{}", outcome.stderr.trim());
+    crate::domain::privacy_git::schedule_compaction(repo.root());
+    Ok(())
 }
 
 /// Whether `args` fetch into a repository: after a fetch or a pull Git runs its own maintenance,
@@ -2813,6 +2871,62 @@ mod git_credential_lifecycle_tests {
             if let Some(thread) = self.thread.take() {
                 let _ = thread.join();
             }
+        }
+    }
+
+    #[test]
+    fn repair_keeps_the_lookup_account_through_a_stalled_pack_request() {
+        let home = IsolatedHome::new();
+        let (finished, release_server) = std::sync::mpsc::channel::<()>();
+        let hub = FakeHub::new(move |request| match request.path.as_str() {
+            "/api/agents/alice/example" => {
+                let base = config::hub_url();
+                credentials::save(&base, &pair(&base, "bob")).unwrap();
+                Reply {
+                    status: 200, content_type: "application/json", headers: Vec::new(),
+                    body: serde_json::to_vec(&serde_json::json!({"agent_id": AGENT_ID, "owner": "alice", "name": "example", "clone_url": format!("{base}/alice/example.git")})).unwrap(),
+                }
+            }
+            GIT_PATH => advertisement(),
+            "/alice/example.git/git-upload-pack" => {
+                let _ = release_server.recv_timeout(Duration::from_secs(15));
+                denied()
+            }
+            _ => panic!("unexpected request: {}", request.path),
+        });
+        config::set_global("hub.url", Some(&hub.base)).unwrap();
+        credentials::save(&hub.base, &pair(&hub.base, "alice")).unwrap();
+        let repo = crate::domain::repo::Repo::init(&home.workspace().join("repair")).unwrap();
+        let url = format!("{}/alice/example.git", hub.base);
+        repo.git(&["remote", "add", "origin", &url]).unwrap();
+        repo.git(&["config", &format!("http.{url}.lowSpeedTime"), "1"])
+            .unwrap();
+        let error = super::refetch_objects(&repo, "alice", "example").unwrap_err();
+        drop(finished);
+        assert!(error.to_string().contains("too slow"), "{error:#}");
+        let requests = hub.finish();
+        assert_eq!(
+            requests
+                .iter()
+                .map(|request| request.path.as_str())
+                .collect::<Vec<_>>(),
+            [
+                "/api/agents/alice/example",
+                GIT_PATH,
+                "/alice/example.git/git-upload-pack"
+            ]
+        );
+        for request in &requests {
+            assert_eq!(
+                request.header("Authorization"),
+                Some("Bearer fake-alice-access")
+            );
+        }
+        for request in &requests[1..] {
+            assert_eq!(
+                request.header(crate::hub::identity::EXPECTED_AGENT_ID_HEADER),
+                Some(AGENT_ID)
+            );
         }
     }
 

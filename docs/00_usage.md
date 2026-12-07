@@ -950,6 +950,9 @@ agit doctor --repair-objects alice/payments
 
 If Git reports an HTTP/2 stream error, doctor retries the same fetch once over HTTP/1.1.
 It keeps the configured proxy and does not change Git settings for other commands.
+If the Hub refuses authentication, check the selected account with `agit whoami --check` and
+confirm it can read the repository before retrying. An HTTP repair fetch stops if the peer
+stays silent; it honors Git's configured low-speed settings and has no total transfer deadline.
 
 Commits that never reached the Hub cannot come back. The repair lists them, and with your
 confirmation (or `--yes`) moves a branch that stays unreadable to
