@@ -8,6 +8,14 @@ its [GitHub Release](https://github.com/Einsia/agent-git/releases), and the
 
 ## [Unreleased]
 
+## [0.2.78] - 2026-12-07
+
+### Fixed
+
+- `agit doctor --repair-objects` uses the same Hub account to look up the
+  repository and fetch its missing objects. Stalled HTTP fetches now time out
+  by default, and the command distinguishes authentication failures from network errors.
+
 ## [0.2.77] - 2026-12-06
 
 ### Fixed
