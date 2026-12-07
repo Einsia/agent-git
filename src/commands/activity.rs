@@ -210,7 +210,20 @@ fn markdown(source: &str, page: &Page) {
         let reasons: Vec<_> = page
             .reasons
             .iter()
-            .map(|(name, reason)| format!("{name} ({})", reason.count))
+            .map(|(name, reason)| {
+                if name == "rewritten_log" {
+                    let mut message = format!(
+                        "rewritten_log ({}): read the current LOG from its first record",
+                        reason.count
+                    );
+                    if !reason.examples.is_empty() {
+                        message.push_str(&format!(" [{}]", reason.examples.join(", ")));
+                    }
+                    message
+                } else {
+                    format!("{name} ({})", reason.count)
+                }
+            })
             .collect();
         println!("Incomplete: {}", reasons.join(", "));
     }

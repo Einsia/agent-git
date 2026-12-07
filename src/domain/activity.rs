@@ -629,6 +629,12 @@ pub fn page(
                     }
                 }
                 if window.next_record == window.records {
+                    if window.rewritten {
+                        reasons
+                            .entry("rewritten_log".into())
+                            .or_default()
+                            .note(&candidate.key.commit);
+                    }
                     break;
                 }
                 (record, message, text) = (window.next_record, 0, 0);
