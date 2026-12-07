@@ -126,6 +126,7 @@ pub(super) struct Window {
     pub texts: Vec<Text>,
     pub next_record: usize,
     pub records: usize,
+    pub rewritten: bool,
 }
 
 /// A window read ahead to decide whether an assistant message is its turn's last.
@@ -344,22 +345,22 @@ impl<'s, S: Store> Extractor<'s, S> {
         let commit = candidate.key.commit.as_str();
         let current = self.sequence(commit, &candidate.meta)?;
         let mut archive = candidate.meta.archive;
-        let previous = match &candidate.parent {
+        let (previous, rewritten) = match &candidate.parent {
             Some(parent) => match self.meta(parent)? {
                 Some(metadata)
                     if metadata.session == candidate.meta.session && !metadata.file_line =>
                 {
                     archive |= metadata.archive;
                     let previous = self.sequence(parent, &metadata)?;
-                    ensure!(
-                        current.log.starts_with(&previous.log),
-                        "activity requires append-only LOG history"
-                    );
-                    previous.len()
+                    if current.log.starts_with(&previous.log) {
+                        (previous.len(), false)
+                    } else {
+                        (0, true)
+                    }
                 }
-                _ => 0,
+                _ => (0, false),
             },
-            None => 0,
+            None => (0, false),
         };
         let records = current.len();
         let start = if record == 0 { previous } else { record };
@@ -372,6 +373,7 @@ impl<'s, S: Store> Extractor<'s, S> {
                 texts: Vec::new(),
                 next_record: records,
                 records,
+                rewritten,
             });
         }
         let read;
@@ -447,6 +449,7 @@ impl<'s, S: Store> Extractor<'s, S> {
             texts,
             next_record,
             records,
+            rewritten,
         })
     }
 

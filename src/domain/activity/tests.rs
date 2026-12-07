@@ -351,6 +351,54 @@ fn saved_contributions_use_committer_time_and_continue_across_later_saves() {
     );
 }
 
+#[test]
+fn rewritten_snapshot_returns_its_own_records_across_pages_and_reports_the_commit_once() {
+    let temp = tempfile::tempdir().unwrap();
+    let repo = Repo::init(temp.path()).unwrap();
+    let sid = format!("agit-{}", "a".repeat(40));
+    let original = record(&sid, "user", "original question");
+    let retained = record(&sid, "assistant", "retained answer");
+    let removed = record(&sid, "user", "removed question");
+    let parent = format!("{original}{removed}{retained}");
+    save(
+        &repo,
+        &parent,
+        &sid,
+        "alice",
+        "2026-09-30T00:00:00Z",
+        meta::LayoutVersion::V1,
+        1,
+    );
+    let rewritten = format!("{retained}{original}");
+    let commit = save(
+        &repo,
+        &rewritten,
+        &sid,
+        "alice",
+        "2026-10-01T00:00:00Z",
+        meta::LayoutVersion::V1,
+        2,
+    );
+    let result = pages(&repo, &mut Fixed::default(), query(), || {});
+    assert!(result.len() > 1);
+    assert_eq!(
+        texts(&result),
+        [
+            (commit.clone(), "retained answer".into()),
+            (commit.clone(), "original question".into())
+        ]
+    );
+    let reasons = &result.last().unwrap().reasons;
+    assert_eq!(reasons.len(), 1);
+    assert_eq!(reasons["rewritten_log"].count, 1);
+    let examples: Vec<_> = result
+        .iter()
+        .filter_map(|page| page.reasons.get("rewritten_log"))
+        .flat_map(|reason| &reason.examples)
+        .collect();
+    assert_eq!(examples, [&commit]);
+}
+
 /// Pins chunking and completeness across pages: long text splits on UTF-8 boundaries with byte
 /// offsets that concatenate back to the message, and an unreadable contribution on an earlier
 /// page keeps `incomplete` set on the last one. A per-page flag would let a reader that only
