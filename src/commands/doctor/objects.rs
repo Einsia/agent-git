@@ -4,7 +4,6 @@
 use super::CmdResult;
 use crate::domain::repo::Repo;
 use crate::domain::repo::integrity::{self, SET_ASIDE};
-use crate::hub::identity;
 use crate::infra::config;
 use crate::{ExitCode, ui};
 use anyhow::Context as _;
@@ -37,14 +36,20 @@ pub(super) fn repair(slug: &str) -> CmdResult {
                 .with_context(|| format!("cannot remove {}", file.display()))?;
         }
     }
-    if let Err(error) = refetch(&repo, &owner, &name) {
+    if let Err(error) = crate::hub::git::refetch_objects(&repo, &owner, &name) {
+        let code = crate::commands::clone::readonly_clone_error_code(&error);
         ui::error(&format!(
             "the damaged objects are recorded, but refetching from the Hub failed: {error:#}"
         ));
+        let next = if code == ExitCode::Auth {
+            "check the Hub account with `agit whoami --check` and its read access to this repository"
+        } else {
+            "check the connection to the Hub"
+        };
         ui::hint(&format!(
-            "connect and run `agit doctor --repair-objects {slug}` again; nothing else was changed"
+            "{next}, then run `agit doctor --repair-objects {slug}` again"
         ));
-        return Ok(ExitCode::Network);
+        return Ok(code);
     }
     let mut unreadable = Vec::new();
     for branch in &damage.branches {
@@ -64,21 +69,6 @@ pub(super) fn repair(slug: &str) -> CmdResult {
         report_lost(&repo, branch);
     }
     set_aside(&repo, slug, &unreadable)
-}
-
-/// Fetch every object the Hub's refs reach. A plain fetch sends only what lies beyond the commits
-/// this store claims to have, and the damaged objects are behind those commits.
-fn refetch(repo: &Repo, owner: &str, name: &str) -> anyhow::Result<()> {
-    let client = crate::hub::Client::from_env();
-    let identity = identity::resolve_transport_target(repo, &client, owner, name)?;
-    let fetch = crate::hub::git::TagFetch::prepare(
-        repo,
-        &["fetch", "--refetch", "--prune", "origin", "--tags"],
-    );
-    let out = crate::hub::git::run_for_remote(repo, &fetch.args(), &identity)?;
-    fetch.report();
-    anyhow::ensure!(out.ok(), "{}", out.stderr.trim());
-    Ok(())
 }
 
 /// Name the turns of `branch` that only this machine had: they are not on the Hub, and part of
