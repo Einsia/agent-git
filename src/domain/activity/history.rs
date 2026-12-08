@@ -7,13 +7,8 @@ use anyhow::{Context, Result, ensure};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::time::{Duration, Instant};
 
 pub(super) const FACTS_LIMIT: usize = 256;
-pub(super) const MAX_COVERAGE: usize = 1 << 18;
-const MAX_WALK: usize = 1 << 20;
-const MAX_PLAIN: usize = 1 << 18;
-const WALK_TIME: Duration = Duration::from_secs(15);
 const HEADER_FORMAT: &str = "--format=%H%x00%P%x00%ct%x00%an%x00%ae";
 /// Session metadata for later save times is read together with the current one; a history whose
 /// commits all have distinct save times would otherwise start one read per commit.
@@ -54,7 +49,7 @@ pub trait Attribution {
     fn aliases(&mut self, sessions: &[String]) -> Result<Vec<Alias>>;
     /// The author's account and accepted publications in the requested window.
     fn facts(&mut self, request: &FactsRequest) -> Result<Facts>;
-    /// Projected commits among these that lack accepted attribution.
+    /// Projected commits in one coverage request that lack accepted attribution.
     fn missing(&mut self, commits: &[String]) -> Result<Reason>;
 }
 
@@ -339,10 +334,7 @@ pub(super) struct Walked {
     published: HashMap<String, Option<String>>,
     /// Source commits of listed publications that are present as originals.
     originals: HashSet<String>,
-    /// Every projected commit in scope, collected for the first page's attribution coverage.
-    pub projected: Vec<String>,
     pub author_seen: bool,
-    pub truncated: bool,
 }
 
 /// Accepted publication IDs and envelope paths identify projections independently of Git authors.
@@ -354,7 +346,7 @@ pub(super) fn walk(
     who: &Who,
     floor: DateTime<Utc>,
     (since, before): (DateTime<Utc>, Option<DateTime<Utc>>),
-    coverage: bool,
+    mut projected: impl FnMut(&str) -> Result<()>,
 ) -> Result<Walked> {
     let wanted: HashSet<&str> = publications
         .iter()
@@ -368,9 +360,7 @@ pub(super) fn walk(
         plain: Vec::new(),
         published: HashMap::new(),
         originals: HashSet::new(),
-        projected: Vec::new(),
         author_seen: false,
-        truncated: false,
     };
     let mut args = vec!["rev-list", HEADER_FORMAT];
     match &scope.roots {
@@ -378,26 +368,17 @@ pub(super) fn walk(
         None => args.extend(store.branches()),
     }
     args.push("--");
-    let started = Instant::now();
-    let mut seen = 0;
     let mut unclassified = Vec::new();
     store.rev_list(&args, &mut |line| {
         if line.is_empty() || line.starts_with("commit ") {
             return Ok(true);
-        }
-        seen += 1;
-        if seen > MAX_WALK || walked.plain.len() >= MAX_PLAIN || started.elapsed() > WALK_TIME {
-            walked.truncated = true;
-            return Ok(false);
         }
         let header = header(line)?;
         if wanted.contains(header.commit.as_str()) {
             walked
                 .published
                 .insert(header.commit.clone(), header.parent);
-            if coverage && walked.projected.len() <= MAX_COVERAGE {
-                walked.projected.push(header.commit);
-            }
+            projected(&header.commit)?;
             return Ok(true);
         }
         unclassified.push((
@@ -409,12 +390,8 @@ pub(super) fn walk(
         }
         Ok(true)
     })?;
-    let mut plain = HashSet::new();
+    let mut projections = HashSet::new();
     for batch in unclassified.chunks(PREFETCH) {
-        if started.elapsed() > WALK_TIME {
-            walked.truncated = true;
-            break;
-        }
         let paths: Vec<_> = batch
             .iter()
             .map(|(commit, _)| (commit.as_str(), "privacy/envelope.json"))
@@ -426,21 +403,19 @@ pub(super) fn walk(
         );
         for ((commit, signed), envelope) in batch.iter().zip(envelopes) {
             if envelope.is_some() {
-                if coverage && walked.projected.len() <= MAX_COVERAGE {
-                    walked.projected.push(commit.clone());
-                }
+                projected(commit)?;
+                projections.insert(commit.as_str());
             } else {
                 walked.author_seen |= signed;
                 if sources.contains(commit.as_str()) {
                     walked.originals.insert(commit.clone());
                 }
-                plain.insert(commit.as_str());
             }
         }
     }
     walked
         .plain
-        .retain(|header| plain.contains(header.commit.as_str()));
+        .retain(|header| !projections.contains(header.commit.as_str()));
     Ok(walked)
 }
 

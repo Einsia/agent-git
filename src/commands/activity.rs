@@ -17,9 +17,6 @@ use crate::{
 use anyhow::{Result, bail};
 use clap::{Args as ClapArgs, ValueEnum};
 
-/// Coverage requests stay below common request body limits.
-const COVERAGE_CHUNK: usize = 16 * 1024;
-
 #[derive(Clone, Copy, ValueEnum)]
 pub enum Format {
     Json,
@@ -267,13 +264,9 @@ impl Attribution for HubAttribution<'_> {
     }
 
     fn missing(&mut self, commits: &[String]) -> Result<Reason> {
-        let mut missing = Reason::default();
-        for chunk in commits.chunks(COVERAGE_CHUNK) {
-            match self.call(AttributionRequest::Missing(chunk.to_vec()))? {
-                AttributionBody::Missing(part) => missing.absorb(part),
-                _ => bail!("the Hub answered another activity attribution request"),
-            }
+        match self.call(AttributionRequest::Missing(commits.to_vec()))? {
+            AttributionBody::Missing(reason) => Ok(reason),
+            _ => bail!("the Hub answered another activity attribution request"),
         }
-        Ok(missing)
     }
 }
