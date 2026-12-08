@@ -8,6 +8,14 @@ its [GitHub Release](https://github.com/Einsia/agent-git/releases), and the
 
 ## [Unreleased]
 
+## [0.2.79] - 2026-12-07
+
+### Fixed
+
+- When a save rewrites a session log, `agit activity` reads the saved log from
+  its first record and reports the affected commit as `rewritten_log`. Messages
+  that also appear in the parent save can appear again in the report.
+
 ## [0.2.78] - 2026-12-07
 
 ### Fixed
