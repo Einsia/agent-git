@@ -133,7 +133,7 @@ impl Attribution for Fixed {
     }
 }
 
-fn read(repo: &Repo, attribution: &mut Fixed, query: &Query) -> Result<Page> {
+fn read(repo: &Repo, attribution: &mut impl Attribution, query: &Query) -> Result<Page> {
     page(
         &mut local::LocalStore::new(repo),
         attribution,
@@ -178,16 +178,18 @@ pub(crate) fn saved_user_messages(repo: &Repo) -> Vec<(String, String)> {
 /// Every page of a query; `between` runs after the first page.
 fn pages(
     repo: &Repo,
-    attribution: &mut Fixed,
+    attribution: &mut impl Attribution,
     mut query: Query,
     mut between: impl FnMut(),
 ) -> Vec<Page> {
     let mut result = Vec::new();
     loop {
         let page = read(repo, attribution, &query).unwrap();
-        assert!(page.has_more || page.next_cursor.is_none());
+        assert_eq!(page.has_more, page.next_cursor.is_some());
         let next = page.next_cursor.clone();
-        assert_ne!(query.cursor, next, "every continuation makes progress");
+        if next.is_some() {
+            assert_ne!(query.cursor, next, "every continuation makes progress");
+        }
         result.push(page);
         if next.is_none() {
             return result;
@@ -209,6 +211,89 @@ fn texts(pages: &[Page]) -> Vec<(String, String)> {
                 .map(|m| (c.commit.clone(), m.text.clone()))
         })
         .collect()
+}
+
+#[test]
+#[ignore = "builds a long Git history; run explicitly for activity acceptance"]
+fn long_history_pages_cover_every_commit_reproducibly() {
+    use std::io::{BufWriter, Write};
+    use std::process::{Command, Stdio};
+
+    struct Inventory(BTreeSet<String>);
+    impl Attribution for Inventory {
+        fn facts(&mut self, _: &FactsRequest) -> Result<Facts> {
+            Ok(Facts::default())
+        }
+        fn aliases(&mut self, _: &[String]) -> Result<Vec<Alias>> {
+            unreachable!("no session filter")
+        }
+        fn missing(&mut self, commits: &[String]) -> Result<Reason> {
+            assert!(commits.len() <= COVERAGE_CHUNK);
+            for commit in commits {
+                assert!(self.0.remove(commit), "unexpected coverage for {commit}");
+            }
+            Ok(Reason::default())
+        }
+    }
+
+    const PROJECTED: usize = (1 << 18) + 1;
+    let temp = tempfile::tempdir().unwrap();
+    let repo = Repo::init(temp.path()).unwrap();
+    let mut import = Command::new("git")
+        .current_dir(repo.root())
+        .args(["fast-import", "--quiet"])
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = BufWriter::new(import.stdin.take().unwrap());
+    for index in 0..PROJECTED {
+        writeln!(input, "commit refs/heads/projected\ncommitter Other <other@example.com> 1790812800 +0000\ndata 0").unwrap();
+        if index == 0 {
+            writeln!(input, "M 100644 inline privacy/envelope.json\ndata 2\n{{}}").unwrap();
+        }
+        writeln!(input).unwrap();
+    }
+    input.flush().unwrap();
+    drop(input);
+    assert!(import.wait().unwrap().success());
+    let sid = format!("agit-{}", "a".repeat(40));
+    let mut log = record(&sid, "user", "first");
+    let first = save(
+        &repo,
+        &log,
+        &sid,
+        "alice",
+        "2026-10-01T01:00:00Z",
+        meta::LayoutVersion::V0,
+        1,
+    );
+    log += &record(&sid, "user", "last");
+    let last = save(
+        &repo,
+        &log,
+        &sid,
+        "alice",
+        "2026-10-02T01:00:00Z",
+        meta::LayoutVersion::V0,
+        2,
+    );
+    let expected = [(first, "first".to_owned()), (last, "last".to_owned())];
+    let run = || {
+        let mut inventory = Inventory(
+            repo.git(&["rev-list", "refs/heads/projected"])
+                .unwrap()
+                .lines()
+                .map(str::to_owned)
+                .collect(),
+        );
+        assert_eq!(inventory.0.len(), PROJECTED);
+        let result = pages(&repo, &mut inventory, query(), || {});
+        assert!(inventory.0.is_empty(), "unchecked projected commits");
+        assert!(result.iter().all(|page| !page.incomplete));
+        assert_eq!(texts(&result), expected);
+        serde_json::to_value(result).unwrap()
+    };
+    assert_eq!(run(), run());
 }
 
 /// Pins the selection contract: committer time inside `[since, before)`, the author's own

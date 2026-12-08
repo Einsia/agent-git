@@ -26,7 +26,6 @@ use chrono::{DateTime, NaiveDate, SecondsFormat, Utc};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
-use std::time::{Duration, Instant};
 
 pub const SCHEMA_VERSION: u32 = 4;
 /// The contract a Hub answers in when a client names none, as every Hub that predates
@@ -41,7 +40,7 @@ pub const DEFAULT_LIMIT: usize = 50;
 pub const MAX_LIMIT: usize = 200;
 const MAX_PAGE_TEXT: usize = 256 * 1024;
 const MAX_PAGE_READ: usize = 128 * 1024 * 1024;
-const PAGE_TIME: Duration = Duration::from_secs(20);
+const COVERAGE_CHUNK: usize = 16 * 1024;
 const MAX_CURSOR: usize = 4096;
 const EXAMPLES: usize = 5;
 
@@ -394,7 +393,6 @@ pub fn page(
     let selection = query.selection()?;
     let (since, before) = (instant(&selection.since)?, instant(&selection.before)?);
     let limit = query.limit.unwrap_or(DEFAULT_LIMIT);
-    let started = Instant::now();
     let binding = hex::encode(
         &Sha256::digest(serde_json::to_vec(&(SCHEMA_VERSION, identity, &selection))?)[..16],
     );
@@ -438,6 +436,8 @@ pub fn page(
     }
     let who = history::Who::new(&selection.author, facts.account.as_ref());
     let saved_before = (selection.select_by == SelectBy::Saved).then_some(before);
+    let mut coverage = Vec::new();
+    let mut missing = Reason::default();
     let walked = history::walk(
         store,
         &scope,
@@ -445,30 +445,22 @@ pub fn page(
         &who,
         floor,
         (since, saved_before),
-        first,
+        |commit| {
+            if first {
+                coverage.push(commit.to_owned());
+                if coverage.len() == COVERAGE_CHUNK {
+                    missing.absorb(attribution.missing(&coverage)?);
+                    coverage.clear();
+                }
+            }
+            Ok(())
+        },
     )?;
-    if walked.truncated {
-        let truncated = reasons.entry("history_truncated".into()).or_default();
-        truncated.count = truncated.count.max(1);
+    if !coverage.is_empty() {
+        missing.absorb(attribution.missing(&coverage)?);
     }
-    if first && !walked.projected.is_empty() {
-        let missing = if walked.projected.len() > history::MAX_COVERAGE {
-            (
-                "attribution_unverified",
-                Reason {
-                    count: walked.projected.len() as u64,
-                    examples: Vec::new(),
-                },
-            )
-        } else {
-            (
-                "missing_publication_metadata",
-                attribution.missing(&walked.projected)?,
-            )
-        };
-        if missing.1.count > 0 {
-            reasons.insert(missing.0.into(), missing.1);
-        }
+    if missing.count > 0 {
+        reasons.insert("missing_publication_metadata".into(), missing);
     }
     let mut warnings = BTreeSet::new();
     if facts.account.is_none() && !walked.author_seen {
@@ -493,10 +485,6 @@ pub fn page(
         // Every earlier group is finished, so a page can end here even if nothing matched yet.
         if index > 0 {
             position = Some(Resume::From(at));
-            if started.elapsed() > PAGE_TIME {
-                stop = Some(Stop::Budget);
-                break;
-            }
         }
         let candidates =
             match history::candidates(&mut extractor, &mut groups[index..], &scope, &who) {
@@ -550,11 +538,6 @@ pub fn page(
                 if output.full(limit) {
                     position = here;
                     stop = Some(Stop::Full);
-                    break 'groups;
-                }
-                if started.elapsed() > PAGE_TIME && here != resume {
-                    position = here;
-                    stop = Some(Stop::Budget);
                     break 'groups;
                 }
                 let window = match extractor.window(
