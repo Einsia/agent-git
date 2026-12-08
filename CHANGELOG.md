@@ -8,6 +8,13 @@ its [GitHub Release](https://github.com/Einsia/agent-git/releases), and the
 
 ## [Unreleased]
 
+## [0.2.80] - 2026-12-09
+
+### Fixed
+
+- `agit activity` walks the full reachable commit history before paging contributions,
+  including older contributions in large repositories and on slower machines.
+
 ## [0.2.79] - 2026-12-07
 
 ### Fixed
