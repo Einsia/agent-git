@@ -147,31 +147,64 @@ impl Link {
         &self,
         emit: impl FnMut(&[u8]) -> crate::Result<()>,
     ) -> crate::Result<()> {
+        self.visit_bound_records(false, emit)?;
+        Ok(())
+    }
+
+    #[cfg(all(feature = "rc", feature = "cli"))]
+    pub(super) fn visit_bound_records(
+        &self,
+        stop: bool,
+        emit: impl FnMut(&[u8]) -> crate::Result<()>,
+    ) -> crate::Result<PathBuf> {
+        use crate::adapter::{codex, native_snapshot};
         let (context, roots) = self.source_context()?;
-        let source = crate::adapter::native_snapshot::source_at(
-            "codex",
-            self.native_thread_id(),
-            self.resolve_source()?,
-        )?;
+        let id = self.native_thread_id();
+        let limits = native_snapshot::Limits::default();
+        let source = if stop {
+            let thread = context.locate_for_stop(id, &roots, limits)?;
+            ensure!(
+                Some(thread.cwd.as_path())
+                    == self
+                        .cwd
+                        .as_deref()
+                        .map(Path::new)
+                        .map(Path::canonicalize)
+                        .transpose()?
+                        .as_deref(),
+                "native source directory changed"
+            );
+            crate::rc::local_goal::validate_header(&thread.transcript, id, &thread.cwd)?;
+            codex::plain_stop_source(id, thread.transcript)?
+        } else {
+            native_snapshot::source_at("codex", id, self.resolve_source()?)?
+        };
         let parent_roots = crate::rc::policy::CanonicalRoots::from_untrusted(
             roots
                 .iter()
                 .cloned()
                 .chain(crate::rc::mirror::Mirror::load().all_roots()),
         );
-        crate::adapter::codex::lineage_stream::visit_with_lookup(
+        codex::lineage_stream::visit_with_lookup(
             &source,
             true,
             |id, limits| {
-                let path = context
-                    .history_parent(id, &parent_roots, limits)
-                    .map_err(|error| parent_failure(&error))?;
-                crate::adapter::native_snapshot::source_at("codex", id, path)
+                if stop {
+                    let path = context
+                        .history_parent_carrier(id, &parent_roots, limits)
+                        .map_err(|error| parent_failure(&error))?;
+                    codex::plain_stop_source(id, path)
+                } else {
+                    let path = context
+                        .history_parent(id, &parent_roots, limits)
+                        .map_err(|error| parent_failure(&error))?;
+                    native_snapshot::source_at("codex", id, path)
+                }
             },
             emit,
         )?;
         context.validate()?;
-        Ok(())
+        Ok(source.path)
     }
 
     /// Where each carrier of this conversation sits in its capture stream, from headers alone.
@@ -189,65 +222,12 @@ impl Link {
         &self,
         full: bool,
     ) -> crate::Result<(Vec<u8>, Vec<crate::adapter::codex::CaptureSpan>)> {
-        let (bytes, spans, _) = self.capture_with_limits(
-            full,
-            crate::adapter::native_snapshot::Limits::capture(),
-            false,
-            None,
-        )?;
-        Ok((bytes, spans))
-    }
-
-    #[cfg(all(feature = "rc", feature = "cli"))]
-    pub(super) fn read_source_stop_bytes(
-        &self,
-        limits: crate::adapter::native_snapshot::Limits,
-        deadline: std::time::Instant,
-    ) -> crate::Result<(PathBuf, Vec<u8>)> {
-        let (bytes, _, path) = self.capture_with_limits(true, limits, true, Some(deadline))?;
-        Ok((path, bytes))
-    }
-
-    #[cfg(feature = "rc")]
-    fn capture_with_limits(
-        &self,
-        full: bool,
-        limits: crate::adapter::native_snapshot::Limits,
-        stop: bool,
-        deadline: Option<std::time::Instant>,
-    ) -> crate::Result<(Vec<u8>, Vec<crate::adapter::codex::CaptureSpan>, PathBuf)> {
-        use crate::adapter::native_snapshot::Source;
-        crate::adapter::native_snapshot::check_deadline(deadline)?;
+        use crate::adapter::native_snapshot::{Limits, Source};
         let (context, roots) = self.source_context()?;
-        #[cfg(feature = "cli")]
-        let path = if stop {
-            let thread = context.locate_for_stop(self.native_thread_id(), &roots, limits)?;
-            ensure!(
-                Some(thread.cwd.as_path())
-                    == self
-                        .cwd
-                        .as_deref()
-                        .map(Path::new)
-                        .map(Path::canonicalize)
-                        .transpose()?
-                        .as_deref(),
-                "native source directory changed"
-            );
-            crate::rc::local_goal::validate_header(
-                &thread.transcript,
-                self.native_thread_id(),
-                &thread.cwd,
-            )?;
-            thread.transcript
-        } else {
-            self.resolve_source()?
-        };
-        #[cfg(not(feature = "cli"))]
-        let path = self.resolve_source()?;
         let source = Source {
             runtime: "codex",
             session_id: self.native_thread_id().into(),
-            path: path.clone(),
+            path: self.resolve_source()?,
             database: false,
         };
         // A fork carries history its parent recorded in another bound project; a directory
@@ -260,21 +240,13 @@ impl Link {
         );
         let failure = std::cell::RefCell::new(None);
         let lookup = |id: &str, limits| {
-            crate::adapter::native_snapshot::check_deadline(deadline)?;
-            let parent = if stop {
-                context.history_parent_carrier(id, &parent_roots, limits)
-            } else {
-                context.history_parent(id, &parent_roots, limits)
-            };
-            let path = parent.map_err(|error| {
-                let kind = parent_failure(&error);
-                *failure.borrow_mut() = Some(error);
-                kind
-            })?;
-            #[cfg(feature = "cli")]
-            if stop {
-                return crate::adapter::codex::plain_stop_source(id, path);
-            }
+            let path = context
+                .history_parent(id, &parent_roots, limits)
+                .map_err(|error| {
+                    let kind = parent_failure(&error);
+                    *failure.borrow_mut() = Some(error);
+                    kind
+                })?;
             Ok(Source {
                 runtime: "codex",
                 session_id: id.into(),
@@ -282,13 +254,12 @@ impl Link {
                 database: false,
             })
         };
-        let captured = if deadline.is_some() {
-            crate::adapter::codex::capture_lineage_with_lookup_until(
-                &source, limits, full, lookup, deadline,
-            )
-        } else {
-            crate::adapter::codex::capture_lineage_with_lookup(&source, limits, full, lookup)
-        };
+        let captured = crate::adapter::codex::capture_lineage_with_lookup(
+            &source,
+            Limits::capture(),
+            full,
+            lookup,
+        );
         let captured = match captured {
             Ok(captured) => captured,
             Err(kind) => {
@@ -302,8 +273,7 @@ impl Link {
             }
         };
         context.validate()?;
-        crate::adapter::native_snapshot::check_deadline(deadline)?;
-        Ok((captured.0, captured.1, path))
+        Ok(captured)
     }
 
     #[cfg(not(feature = "rc"))]
@@ -322,15 +292,6 @@ impl Link {
 
     #[cfg(not(feature = "rc"))]
     pub(super) fn read_source_bytes(&self) -> crate::Result<Vec<u8>> {
-        anyhow::bail!("native source reads require runtime support")
-    }
-
-    #[cfg(all(not(feature = "rc"), feature = "cli"))]
-    pub(super) fn read_source_stop_bytes(
-        &self,
-        _limits: crate::adapter::native_snapshot::Limits,
-        _deadline: std::time::Instant,
-    ) -> crate::Result<(PathBuf, Vec<u8>)> {
         anyhow::bail!("native source reads require runtime support")
     }
 }
@@ -429,18 +390,15 @@ mod tests {
             mirror.save().unwrap();
             let bytes = String::from_utf8(link.read_bytes().unwrap()).unwrap();
             assert!(bytes.contains("parent-turn") && bytes.contains("child-turn"));
-            let limits = crate::adapter::native_snapshot::Limits::default();
-            let deadline = || std::time::Instant::now() + std::time::Duration::from_secs(30);
-            let (path, stopped) = link.read_codex_stop_bytes(limits, deadline()).unwrap();
+            let mut stopped = Vec::new();
+            let path = link
+                .visit_codex_stop_records(|line| {
+                    stopped.extend_from_slice(line);
+                    Ok(())
+                })
+                .unwrap();
             assert_eq!(path, child_path.canonicalize().unwrap());
             assert_eq!(stopped, bytes.as_bytes());
-            assert!(
-                link.read_codex_stop_bytes(
-                    crate::adapter::native_snapshot::Limits { bytes: 1, ..limits },
-                    deadline()
-                )
-                .is_err()
-            );
             let cold = parent_path.with_extension("jsonl.zst");
             std::fs::write(
                 &cold,
@@ -451,7 +409,7 @@ mod tests {
             )
             .unwrap();
             std::fs::remove_file(&parent_path).unwrap();
-            assert!(link.read_codex_stop_bytes(limits, deadline()).is_err());
+            assert!(link.visit_codex_stop_records(|_| Ok(())).is_err());
             assert!(
                 !parent_path.exists(),
                 "Stop admission restored a cold parent"

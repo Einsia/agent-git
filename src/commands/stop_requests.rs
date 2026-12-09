@@ -10,7 +10,6 @@ use crate::hub::identity::{self, RemoteIdentity};
 use crate::infra::{config, credentials};
 use anyhow::{Context as _, ensure};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest as _, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -231,7 +230,7 @@ fn enqueue_inner(
     repo: Repo,
     author: String,
 ) -> crate::Result<()> {
-    let (pending, _) = observe(store, selected, repository, branch, repo, author)?;
+    let (pending, _) = observe(store, selected, repository, branch, repo, author, false)?;
     let queue = journal::for_session(store, &selected.source, &selected.session_id);
     {
         // Link writers cannot replace the checked claim before its immutable request is installed.
@@ -302,7 +301,8 @@ pub(super) fn observe(
     branch: String,
     repo: Repo,
     author: String,
-) -> crate::Result<(Pending, Vec<u8>)> {
+    retain_source: bool,
+) -> crate::Result<(Pending, super::commit::ObservedStop)> {
     ensure!(
         selected.merge_archive.is_none(),
         "Archive settlement must remain synchronous"
@@ -335,10 +335,7 @@ pub(super) fn observe(
         super::project::stop_revisions(&cwd, &selected.source, &selected.session_id)?;
     let hub = identity::normalize_hub(&config::hub_url())?;
     let remote = identity::read(&repo)?;
-    let (source_path, bytes, receipt) = super::commit::observe_queued_stop(selected)?;
-    let end = receipt
-        .as_ref()
-        .map_or(bytes.len(), |receipt| receipt.bytes);
+    let observed = super::commit::observe_queued_stop(selected, retain_source)?;
     let pending = Pending {
         authority,
         epoch,
@@ -353,15 +350,15 @@ pub(super) fn observe(
         branch,
         common_directory,
         remote,
-        source_path,
+        source_path: observed.path.clone(),
         project: None,
         input: Input {
-            bytes: end,
-            sha256: hex::encode(Sha256::digest(&bytes[..end])),
-            receipt,
+            bytes: observed.boundary.bytes,
+            sha256: observed.boundary.sha256.clone(),
+            receipt: observed.completion.clone(),
         },
     };
-    Ok((pending, bytes))
+    Ok((pending, observed))
 }
 
 fn key(queue: &journal::Journal) -> crate::Result<&str> {

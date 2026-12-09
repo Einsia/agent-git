@@ -102,16 +102,37 @@ pub(crate) fn ended_turn_boundaries(text: &str) -> Vec<usize> {
 #[cfg(any(feature = "cli", feature = "rc"))]
 fn execution_closes(text: &str, include_ended: bool) -> Vec<(usize, TurnClose)> {
     let mut offset = 0;
+    let records = text.split_inclusive('\n').filter_map(|line| {
+        offset += line.len();
+        serde_json::from_str(line)
+            .ok()
+            .map(|record| (offset, record))
+    });
+    execution_closes_in(records, include_ended)
+}
+
+#[cfg(feature = "cli")]
+pub(crate) fn execution_boundaries(
+    records: impl IntoIterator<Item = (usize, serde_json::Value)>,
+    completed_only: bool,
+) -> Vec<usize> {
+    execution_closes_in(records, !completed_only)
+        .into_iter()
+        .filter_map(|(end, close)| (!completed_only || close == TurnClose::Reply).then_some(end))
+        .collect()
+}
+
+#[cfg(any(feature = "cli", feature = "rc"))]
+fn execution_closes_in(
+    records: impl IntoIterator<Item = (usize, serde_json::Value)>,
+    include_ended: bool,
+) -> Vec<(usize, TurnClose)> {
     let mut pending = None;
     let mut interrupted = false;
     let mut closes = Vec::new();
     let mut open = std::collections::HashSet::new();
     let mut manual_compaction = false;
-    for line in text.split_inclusive('\n') {
-        offset += line.len();
-        let Ok(record) = serde_json::from_str::<serde_json::Value>(line) else {
-            continue;
-        };
+    for (offset, record) in records {
         if record["isSidechain"] == true || record["isMeta"] == true {
             continue;
         }
@@ -579,6 +600,272 @@ pub(crate) fn session_path(session_id: &str, cwd: &Path) -> Result<PathBuf> {
         .join(format!("{session_id}.jsonl")))
 }
 
+#[cfg(feature = "cli")]
+pub(crate) fn parse_settlement_records(
+    records: impl IntoIterator<Item = (usize, serde_json::Value)>,
+) -> Session {
+    parse_records(records, false)
+}
+
+fn parse_records(
+    records: impl IntoIterator<Item = (usize, serde_json::Value)>,
+    retain_bodies: bool,
+) -> Session {
+    let mut id = String::new();
+    let mut cwd = None;
+    let mut events = vec![];
+    // A tool step's context counts as the owner's words only where this device's records
+    // vouch for it; see `rc::step_delivery`. Without them, as on the Hub, it stays context.
+    #[cfg(feature = "rc")]
+    let mut delivered = crate::rc::step_delivery::Conversations::default();
+
+    let mut projected = 0;
+    let discard_bodies = |events: &mut [Event], from: usize| {
+        if !retain_bodies {
+            for event in &mut events[from..] {
+                if event.kind != EventKind::UserPrompt {
+                    event.text = None;
+                    event.paths.clear();
+                }
+            }
+        }
+    };
+    for (lineno, v) in records {
+        discard_bodies(&mut events, projected);
+        projected = events.len();
+        if id.is_empty()
+            && let Some(s) = v.get("sessionId").and_then(|x| x.as_str())
+        {
+            id = s.to_string();
+        }
+        if cwd.is_none()
+            && let Some(c) = v
+                .get("cwd")
+                .and_then(|x| x.as_str())
+                .filter(|c| !c.is_empty())
+        {
+            cwd = Some(c.to_string());
+        }
+
+        let ts = v
+            .get("timestamp")
+            .and_then(|x| x.as_str())
+            .map(String::from);
+        let content = v.get("message").and_then(|m| m.get("content"));
+
+        match v.get("type").and_then(|x| x.as_str()).unwrap_or("") {
+            "user" => {
+                // Public projections can retain user-shaped native records that were
+                // inactive or runtime-generated.  Their marker applies before tool-result
+                // extraction; otherwise an inactive result becomes a normal output event.
+                if is_system_generated(&v, extract_text(content).as_deref().unwrap_or_default()) {
+                    if let Some(text) = extract_text(content) {
+                        events
+                            .push(Event::text(EventKind::Other, text, ts.clone()).at_line(lineno));
+                    } else {
+                        events.push(other_event(ts).at_line(lineno));
+                    }
+                    continue;
+                }
+                // Tool output also arrives as `type: "user"` (all 2211 observed blocks do),
+                // but nobody typed it. Split it off first, or the `extract_text` below —
+                // which only knows `text` blocks — yields no event at all for the record:
+                // unsearchable, and not counted as dropped either. See
+                // `EventKind::ToolResult`.
+                if let Some(outputs) = extract_tool_results(content) {
+                    for t in outputs {
+                        events.push(
+                            Event::text(EventKind::ToolResult, t, ts.clone()).at_line(lineno),
+                        );
+                    }
+                    continue;
+                }
+                if let Some(t) = extract_text(content) {
+                    // A runtime can inject its own text block ahead of the human's words in
+                    // one record, as a desktop worktree session's reminder does. Judging the
+                    // joined text by its opening would drop the prompt with the injection.
+                    // The prompt goes first so the record's line opens its turn: an event of
+                    // that line left in the previous turn would carry that turn's settlement
+                    // boundary past the new prompt.
+                    if !is_system_generated(&v, &t)
+                        && !is_compact_summary(&v)
+                        && let Some((injected, human)) = split_leading_injection(content)
+                    {
+                        events.push(
+                            Event::text(EventKind::UserPrompt, human, ts.clone()).at_line(lineno),
+                        );
+                        events.push(Event::text(EventKind::Other, injected, ts).at_line(lineno));
+                        continue;
+                    }
+                    // A compact summary is a **synthesized** user record: `type` and
+                    // `message.role` are both `"user"`, but nobody typed it. The only
+                    // reliable test is the top-level `isCompactSummary: true` — the body
+                    // format is not stable (of two observed samples one uses `Summary:`,
+                    // the other `<summary>`), so it must never be decided from the text.
+                    let kind = if is_compact_summary(&v) {
+                        EventKind::CompactSummary
+                    } else if is_system_generated(&v, &t) || is_synthetic_user_text(&t) {
+                        // Runtime-injected, not typed. Recorded as Other so it counts as
+                        // dropped without polluting UserPrompt — turn splitting keys off
+                        // UserPrompt, and a misjudgement cuts a pile of one-event fake
+                        // turns.
+                        EventKind::Other
+                    } else {
+                        EventKind::UserPrompt
+                    };
+                    events.push(Event::text(kind, t, ts).at_line(lineno));
+                }
+            }
+            "assistant" => {
+                // The public schema keeps inactive assistant records as assistant-shaped
+                // messages so their role and block order survive publication.  The marker
+                // still makes the complete record internal, including tool blocks.
+                if v.get("isMeta").and_then(|x| x.as_bool()) == Some(true)
+                    || has_system_prompt_source(&v)
+                {
+                    if let Some(text) = extract_text(content) {
+                        events
+                            .push(Event::text(EventKind::Other, text, ts.clone()).at_line(lineno));
+                    } else {
+                        events.push(other_event(ts).at_line(lineno));
+                    }
+                    continue;
+                }
+                // content is an array of blocks and can carry text and tool calls at once;
+                // both are collected — a tool call is the main evidence of what the agent
+                // did.
+                if let Some(arr) = content.and_then(|c| c.as_array()) {
+                    for b in arr {
+                        match b.get("type").and_then(|x| x.as_str()).unwrap_or("") {
+                            "text" => {
+                                if let Some(t) = b
+                                    .get("text")
+                                    .and_then(|x| x.as_str())
+                                    .filter(|t| !t.trim().is_empty())
+                                {
+                                    events.push(
+                                        Event::text(
+                                            if is_compact_summary(&v) {
+                                                EventKind::CompactSummary
+                                            } else {
+                                                EventKind::AssistantReply
+                                            },
+                                            t,
+                                            ts.clone(),
+                                        )
+                                        .at_line(lineno),
+                                    );
+                                }
+                            }
+                            "tool_use" => {
+                                let name = b
+                                    .get("name")
+                                    .and_then(|x| x.as_str())
+                                    .unwrap_or("tool")
+                                    .to_string();
+                                let paths = extract_paths(b.get("input"));
+                                events.push(Event {
+                                    // What the session changed: a call that writes a
+                                    // file, whatever else names one ([`writes_a_file`]).
+                                    kind: if writes_a_file(&name) {
+                                        EventKind::FileEdit
+                                    } else {
+                                        EventKind::ToolUse
+                                    },
+                                    text: Some(name.clone()),
+                                    timestamp: ts.clone(),
+                                    paths,
+                                    tool: Some(name),
+                                    line: Some(lineno),
+                                });
+                            }
+                            // thinking blocks are vendor-specific; the IR does not model
+                            // them.
+                            "thinking" | "redacted_thinking" => {
+                                events.push(other_event(ts.clone()).at_line(lineno));
+                            }
+                            // An unknown assistant block type (a tool-interaction block
+                            // added later, say) counts as dropped too — dropping it
+                            // silently breaks the rule set at the top of adapter/mod.rs
+                            // (loss must be explicit and reportable).
+                            _ => {
+                                events.push(other_event(ts.clone()).at_line(lineno));
+                            }
+                        }
+                    }
+                } else if let Some(t) = extract_text(content) {
+                    events.push(Event::text(EventKind::AssistantReply, t, ts).at_line(lineno));
+                }
+            }
+            // ── Cowork / desktop-app record types ──
+            //
+            // A Claude Desktop Cowork session is the same jsonl plus three more `type`s
+            // (observed; see docs/mechanism-probing/desktop-apps.md §3.2):
+            //
+            //   attachment        a runtime-injected delta of the tool / skill / agent list
+            //   last-prompt       a **copy** of the user prompt (one sentence appears 4 times)
+            //   queue-operation   the lifecycle of queued user input (see below)
+            //
+            // The first two must map to Other rather than fall into the catch-all below —
+            // the catch-all gives Other as well, but listing them says **why** they are not
+            // UserPrompt: taken as prompts, one sentence is counted 6 times (1 real + 4
+            // last-prompt + 1 enqueue), and gist and turn splitting break together.
+            "attachment" | "last-prompt" => {
+                #[cfg(feature = "rc")]
+                let words = delivered.words(&v);
+                #[cfg(not(feature = "rc"))]
+                let words: Vec<String> = Vec::new();
+                if words.is_empty() {
+                    events.push(other_event(ts).at_line(lineno));
+                } else {
+                    for words in words {
+                        events.push(
+                            Event::text(EventKind::UserInterjection, words, ts.clone())
+                                .at_line(lineno),
+                        );
+                    }
+                }
+            }
+            // A queue record has two fates, by `operation`:
+            //
+            //   enqueue → dequeue   the sentence becomes the next turn's prompt and shows up
+            //                       again as a normal `user` record — this one is only a
+            //                       copy, recorded as Other.
+            //   enqueue → remove    `reason: absorbed_mid_turn`: what the user kept saying
+            //                       while the agent was still running tools, absorbed into
+            //                       the **current turn**. It never becomes a `user` record,
+            //                       and this remove holds the only verbatim copy (the one
+            //                       inside tool_result is the runtime's paraphrase).
+            //
+            // The latter is a human speaking; dropping it leaves the resumed agent unaware
+            // that the user changed the request mid-way. It does not open a new turn (see
+            // `EventKind::UserInterjection`).
+            "queue-operation" => {
+                events.push(
+                    match absorbed_mid_turn_text(&v) {
+                        Some(t) => Event::text(EventKind::UserInterjection, t, ts),
+                        None => other_event(ts),
+                    }
+                    .at_line(lineno),
+                );
+            }
+            // Every other unknown type is Other as well: dropping silently makes "how much
+            // the conversion loses" unreportable.
+            _ => {
+                events.push(other_event(ts).at_line(lineno));
+            }
+        }
+    }
+
+    discard_bodies(&mut events, projected);
+    Session {
+        id,
+        runtime: "claude-code".into(),
+        cwd,
+        events,
+    }
+}
+
 impl Adapter for ClaudeCode {
     fn id(&self) -> &'static str {
         "claude-code"
@@ -759,265 +1046,15 @@ impl Adapter for ClaudeCode {
     }
 
     fn parse(&self, text: &str) -> Result<Session> {
-        let mut id = String::new();
-        let mut cwd = None;
-        let mut events = vec![];
-        // A tool step's context counts as the owner's words only where this device's records
-        // vouch for it; see `rc::step_delivery`. Without them, as on the Hub, it stays context.
-        #[cfg(feature = "rc")]
-        let mut delivered = crate::rc::step_delivery::Conversations::default();
-
-        // Line numbers start at 0 and go into every event ([`Event::line`]): the web transcript
-        // uses them to go back to the source for tool arguments and thinking bodies. Blank and
-        // corrupt lines take a number too, so the coordinate addresses a line of the file
-        // directly.
-        for (lineno, line) in text.lines().enumerate() {
-            let line = line.trim();
-            if line.is_empty() {
-                continue;
-            }
-            // A single corrupt line is skipped: a transcript can be truncated (the process was
-            // killed), and a partial session is still worth resuming. Failing the whole parse
-            // loses more.
-            let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else {
-                continue;
-            };
-
-            if id.is_empty()
-                && let Some(s) = v.get("sessionId").and_then(|x| x.as_str())
-            {
-                id = s.to_string();
-            }
-            if cwd.is_none()
-                && let Some(c) = v
-                    .get("cwd")
-                    .and_then(|x| x.as_str())
-                    .filter(|c| !c.is_empty())
-            {
-                cwd = Some(c.to_string());
-            }
-
-            let ts = v
-                .get("timestamp")
-                .and_then(|x| x.as_str())
-                .map(String::from);
-            let content = v.get("message").and_then(|m| m.get("content"));
-
-            match v.get("type").and_then(|x| x.as_str()).unwrap_or("") {
-                "user" => {
-                    // Public projections can retain user-shaped native records that were
-                    // inactive or runtime-generated.  Their marker applies before tool-result
-                    // extraction; otherwise an inactive result becomes a normal output event.
-                    if is_system_generated(&v, extract_text(content).as_deref().unwrap_or_default())
-                    {
-                        if let Some(text) = extract_text(content) {
-                            events.push(
-                                Event::text(EventKind::Other, text, ts.clone()).at_line(lineno),
-                            );
-                        } else {
-                            events.push(other_event(ts).at_line(lineno));
-                        }
-                        continue;
-                    }
-                    // Tool output also arrives as `type: "user"` (all 2211 observed blocks do),
-                    // but nobody typed it. Split it off first, or the `extract_text` below —
-                    // which only knows `text` blocks — yields no event at all for the record:
-                    // unsearchable, and not counted as dropped either. See
-                    // `EventKind::ToolResult`.
-                    if let Some(outputs) = extract_tool_results(content) {
-                        for t in outputs {
-                            events.push(
-                                Event::text(EventKind::ToolResult, t, ts.clone()).at_line(lineno),
-                            );
-                        }
-                        continue;
-                    }
-                    if let Some(t) = extract_text(content) {
-                        // A runtime can inject its own text block ahead of the human's words in
-                        // one record, as a desktop worktree session's reminder does. Judging the
-                        // joined text by its opening would drop the prompt with the injection.
-                        // The prompt goes first so the record's line opens its turn: an event of
-                        // that line left in the previous turn would carry that turn's settlement
-                        // boundary past the new prompt.
-                        if !is_system_generated(&v, &t)
-                            && !is_compact_summary(&v)
-                            && let Some((injected, human)) = split_leading_injection(content)
-                        {
-                            events.push(
-                                Event::text(EventKind::UserPrompt, human, ts.clone())
-                                    .at_line(lineno),
-                            );
-                            events
-                                .push(Event::text(EventKind::Other, injected, ts).at_line(lineno));
-                            continue;
-                        }
-                        // A compact summary is a **synthesized** user record: `type` and
-                        // `message.role` are both `"user"`, but nobody typed it. The only
-                        // reliable test is the top-level `isCompactSummary: true` — the body
-                        // format is not stable (of two observed samples one uses `Summary:`,
-                        // the other `<summary>`), so it must never be decided from the text.
-                        let kind = if is_compact_summary(&v) {
-                            EventKind::CompactSummary
-                        } else if is_system_generated(&v, &t) || is_synthetic_user_text(&t) {
-                            // Runtime-injected, not typed. Recorded as Other so it counts as
-                            // dropped without polluting UserPrompt — turn splitting keys off
-                            // UserPrompt, and a misjudgement cuts a pile of one-event fake
-                            // turns.
-                            EventKind::Other
-                        } else {
-                            EventKind::UserPrompt
-                        };
-                        events.push(Event::text(kind, t, ts).at_line(lineno));
-                    }
-                }
-                "assistant" => {
-                    // The public schema keeps inactive assistant records as assistant-shaped
-                    // messages so their role and block order survive publication.  The marker
-                    // still makes the complete record internal, including tool blocks.
-                    if v.get("isMeta").and_then(|x| x.as_bool()) == Some(true)
-                        || has_system_prompt_source(&v)
-                    {
-                        if let Some(text) = extract_text(content) {
-                            events.push(
-                                Event::text(EventKind::Other, text, ts.clone()).at_line(lineno),
-                            );
-                        } else {
-                            events.push(other_event(ts).at_line(lineno));
-                        }
-                        continue;
-                    }
-                    // content is an array of blocks and can carry text and tool calls at once;
-                    // both are collected — a tool call is the main evidence of what the agent
-                    // did.
-                    if let Some(arr) = content.and_then(|c| c.as_array()) {
-                        for b in arr {
-                            match b.get("type").and_then(|x| x.as_str()).unwrap_or("") {
-                                "text" => {
-                                    if let Some(t) = b
-                                        .get("text")
-                                        .and_then(|x| x.as_str())
-                                        .filter(|t| !t.trim().is_empty())
-                                    {
-                                        events.push(
-                                            Event::text(
-                                                if is_compact_summary(&v) {
-                                                    EventKind::CompactSummary
-                                                } else {
-                                                    EventKind::AssistantReply
-                                                },
-                                                t,
-                                                ts.clone(),
-                                            )
-                                            .at_line(lineno),
-                                        );
-                                    }
-                                }
-                                "tool_use" => {
-                                    let name = b
-                                        .get("name")
-                                        .and_then(|x| x.as_str())
-                                        .unwrap_or("tool")
-                                        .to_string();
-                                    let paths = extract_paths(b.get("input"));
-                                    events.push(Event {
-                                        // What the session changed: a call that writes a
-                                        // file, whatever else names one ([`writes_a_file`]).
-                                        kind: if writes_a_file(&name) {
-                                            EventKind::FileEdit
-                                        } else {
-                                            EventKind::ToolUse
-                                        },
-                                        text: Some(name.clone()),
-                                        timestamp: ts.clone(),
-                                        paths,
-                                        tool: Some(name),
-                                        line: Some(lineno),
-                                    });
-                                }
-                                // thinking blocks are vendor-specific; the IR does not model
-                                // them.
-                                "thinking" | "redacted_thinking" => {
-                                    events.push(other_event(ts.clone()).at_line(lineno));
-                                }
-                                // An unknown assistant block type (a tool-interaction block
-                                // added later, say) counts as dropped too — dropping it
-                                // silently breaks the rule set at the top of adapter/mod.rs
-                                // (loss must be explicit and reportable).
-                                _ => {
-                                    events.push(other_event(ts.clone()).at_line(lineno));
-                                }
-                            }
-                        }
-                    } else if let Some(t) = extract_text(content) {
-                        events.push(Event::text(EventKind::AssistantReply, t, ts).at_line(lineno));
-                    }
-                }
-                // ── Cowork / desktop-app record types ──
-                //
-                // A Claude Desktop Cowork session is the same jsonl plus three more `type`s
-                // (observed; see docs/mechanism-probing/desktop-apps.md §3.2):
-                //
-                //   attachment        a runtime-injected delta of the tool / skill / agent list
-                //   last-prompt       a **copy** of the user prompt (one sentence appears 4 times)
-                //   queue-operation   the lifecycle of queued user input (see below)
-                //
-                // The first two must map to Other rather than fall into the catch-all below —
-                // the catch-all gives Other as well, but listing them says **why** they are not
-                // UserPrompt: taken as prompts, one sentence is counted 6 times (1 real + 4
-                // last-prompt + 1 enqueue), and gist and turn splitting break together.
-                "attachment" | "last-prompt" => {
-                    #[cfg(feature = "rc")]
-                    let words = delivered.words(&v);
-                    #[cfg(not(feature = "rc"))]
-                    let words: Vec<String> = Vec::new();
-                    if words.is_empty() {
-                        events.push(other_event(ts).at_line(lineno));
-                    } else {
-                        for words in words {
-                            events.push(
-                                Event::text(EventKind::UserInterjection, words, ts.clone())
-                                    .at_line(lineno),
-                            );
-                        }
-                    }
-                }
-                // A queue record has two fates, by `operation`:
-                //
-                //   enqueue → dequeue   the sentence becomes the next turn's prompt and shows up
-                //                       again as a normal `user` record — this one is only a
-                //                       copy, recorded as Other.
-                //   enqueue → remove    `reason: absorbed_mid_turn`: what the user kept saying
-                //                       while the agent was still running tools, absorbed into
-                //                       the **current turn**. It never becomes a `user` record,
-                //                       and this remove holds the only verbatim copy (the one
-                //                       inside tool_result is the runtime's paraphrase).
-                //
-                // The latter is a human speaking; dropping it leaves the resumed agent unaware
-                // that the user changed the request mid-way. It does not open a new turn (see
-                // `EventKind::UserInterjection`).
-                "queue-operation" => {
-                    events.push(
-                        match absorbed_mid_turn_text(&v) {
-                            Some(t) => Event::text(EventKind::UserInterjection, t, ts),
-                            None => other_event(ts),
-                        }
-                        .at_line(lineno),
-                    );
-                }
-                // Every other unknown type is Other as well: dropping silently makes "how much
-                // the conversion loses" unreportable.
-                _ => {
-                    events.push(other_event(ts).at_line(lineno));
-                }
-            }
-        }
-
-        Ok(Session {
-            id,
-            runtime: "claude-code".into(),
-            cwd,
-            events,
-        })
+        // Coordinates still count blank and damaged lines even when those lines emit no event.
+        Ok(parse_records(
+            text.lines().enumerate().filter_map(|(index, line)| {
+                serde_json::from_str(line.trim())
+                    .ok()
+                    .map(|record| (index, record))
+            }),
+            true,
+        ))
     }
 
     fn render(&self, session: &Session, new_id: &str, cwd: &Path) -> Result<String> {

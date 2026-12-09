@@ -117,8 +117,8 @@ pub struct Args {
     #[arg(long, conflicts_with_all = ["onto", "link_only", "propose_lineage"])]
     pub independent: bool,
 
-    /// Save at most this many completed Codex executions. Repeat on the same branch to continue.
-    #[arg(long, requires_all = ["from", "session", "repo"], conflicts_with_all = ["link_only", "propose_lineage", "privacy", "milestone"])]
+    /// Save at most this many completed Codex or Claude Code executions. Repeat to continue.
+    #[arg(long, requires_all = ["from", "session", "repo"], conflicts_with_all = ["link_only", "propose_lineage", "privacy"])]
     pub max_executions: Option<std::num::NonZeroUsize>,
 
     /// Adopt a privacy-scrubbed COPY instead of the live transcript: secrets →
@@ -303,8 +303,8 @@ pub fn run_with_output(mut args: Args, json: bool) -> CmdResult {
         Pick::Explained(code) => return Ok(code),
     };
     let other_conversation = warn_other_conversation(found.runtime, &found.session_id);
-    if args.max_executions.is_some() && found.runtime != "codex" {
-        ui::error("--max-executions requires a Codex rollout");
+    if args.max_executions.is_some() && !matches!(found.runtime, "codex" | "claude-code") {
+        ui::error("--max-executions requires a Codex or Claude Code transcript");
         return Ok(ExitCode::Usage);
     }
 

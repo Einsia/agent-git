@@ -194,6 +194,7 @@ fn document(output: &Output, version: u64) -> Value {
 
 #[test]
 fn codex_preview_bounds_parent_reads_and_reports_stream_limits() {
+    use agit::domain::storage::MAX_EVENT_BYTES;
     use std::io::Write;
     let lab = Lab::new();
     let parent = "bbbbbbbb-0000-4000-8000-000000000002";
@@ -219,9 +220,7 @@ fn codex_preview_bounds_parent_reads_and_reports_stream_limits() {
         inherited_bytes += row.len();
         exclusive += 1;
     }
-    parent_file
-        .write_all(&vec![b' '; 8 * 1024 * 1024 + 1])
-        .unwrap();
+    parent_file.write_all(b"{").unwrap();
     drop(parent_file);
     let leaf_header = serde_json::json!({"ordinal":2,"type":"session_meta","payload":{"id":NATIVE_ID,"history_mode":"paginated","history_base":{"thread_id":parent,"end_ordinal_exclusive":exclusive,"end_byte_offset":inherited_bytes}}});
     let prefix = format!("{leaf_header}\n{body}");
@@ -287,14 +286,27 @@ fn codex_preview_bounds_parent_reads_and_reports_stream_limits() {
     assert_eq!(report["scan_state"], "incomplete");
     assert_eq!(
         report["unavailable"][0],
-        serde_json::json!({"commit":null,"reason":"native_stream_record_bytes","stage":"stream","limit":"record_bytes","observed":8388609,"limit_value":8388608})
+        serde_json::json!({"commit":null,"reason":"native_incomplete"})
+    );
+    fs::OpenOptions::new()
+        .write(true)
+        .open(path(parent))
+        .unwrap()
+        .set_len((inherited_bytes + MAX_EVENT_BYTES + 1) as u64)
+        .unwrap();
+    let result = document(&preview(parent, true), 2);
+    let report = &result["result"]["value"];
+    assert_eq!(report["scan_state"], "incomplete");
+    assert_eq!(
+        report["unavailable"][0],
+        serde_json::json!({"commit":null,"reason":"native_stream_record_bytes","stage":"stream","limit":"record_bytes","observed":MAX_EVENT_BYTES + 1,"limit_value":MAX_EVENT_BYTES})
     );
     let human = preview(parent, false);
     assert!(human.status.success());
-    assert!(
-        String::from_utf8_lossy(&human.stderr)
-            .contains("stage=stream limit=record_bytes observed=8388609 limit_value=8388608")
-    );
+    assert!(String::from_utf8_lossy(&human.stderr).contains(&format!(
+        "stage=stream limit=record_bytes observed={} limit_value={MAX_EVENT_BYTES}",
+        MAX_EVENT_BYTES + 1
+    )));
 
     fill(NATIVE_ID, &format!("{leaf_header}\n"), 320_444_826, 1200);
     let result = document(&preview(NATIVE_ID, true), 2);

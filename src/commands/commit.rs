@@ -45,8 +45,8 @@
 
 pub(crate) mod archive;
 mod continuation;
-mod large_codex;
-pub(super) use large_codex::CheckpointedImport;
+mod large_native;
+pub(super) use large_native::CheckpointedImport;
 mod native;
 
 use super::CmdResult;
@@ -924,57 +924,169 @@ pub(crate) fn observe_stop(lk: &Link) -> Option<StopReceipt> {
 
 #[derive(Debug, thiserror::Error)]
 #[error(
-    "automatic saving could not read this Stop within its input allowance; this Stop was not queued; run `agit save` to save it explicitly"
+    "automatic saving could not verify this Stop's native source; run `agit save` to save it explicitly"
 )]
 pub(crate) struct StopInputUnavailable;
 
-/// The queued receipt and digest describe one foreground read of the complete logical stream.
-pub(crate) fn observe_queued_stop(
-    lk: &Link,
-) -> crate::Result<(std::path::PathBuf, Vec<u8>, Option<StopReceipt>)> {
+/// Identity material and the byte proof for a queued Stop. Project adoption can also verify
+/// a previous observation against the same stream, which is spooled to disk as it is hashed.
+pub(super) struct ObservedStop {
+    pub path: std::path::PathBuf,
+    pub boundary: StopReceipt,
+    pub completion: Option<StopReceipt>,
+    pub identity: Vec<u8>,
+    spool: Option<std::fs::File>,
+}
+
+impl ObservedStop {
+    pub(super) fn prefix_sha256(&mut self, bytes: usize) -> crate::Result<String> {
+        use sha2::Digest as _;
+        use std::io::{Read as _, Seek as _};
+        anyhow::ensure!(bytes <= self.boundary.bytes, QueuedInputUnavailable);
+        let Some(file) = &mut self.spool else {
+            let prefix = self.identity.get(..bytes).context(QueuedInputUnavailable)?;
+            return Ok(hex::encode(sha2::Sha256::digest(prefix)));
+        };
+        file.rewind()?;
+        let mut hash = sha2::Sha256::new();
+        let mut remaining = bytes;
+        let mut buffer = [0; 32 * 1024];
+        while remaining != 0 {
+            let count = remaining.min(buffer.len());
+            file.read_exact(&mut buffer[..count])?;
+            hash.update(&buffer[..count]);
+            remaining -= count;
+        }
+        Ok(hex::encode(hash.finalize()))
+    }
+}
+
+#[derive(Default)]
+struct CodexStopEvidence {
+    header: Option<serde_json::Value>,
+    substantive: bool,
+    open_calls: std::collections::HashSet<String>,
+}
+
+impl CodexStopEvidence {
+    fn observe(&mut self, line: &[u8]) {
+        let Ok(record) = serde_json::from_slice::<serde_json::Value>(line) else {
+            return;
+        };
+        if self.header.is_none() && record["type"] == "session_meta" {
+            self.header = Some(record);
+            return;
+        }
+        let payload = &record["payload"];
+        if record["type"] == "event_msg"
+            && matches!(
+                payload["type"].as_str(),
+                Some("task_complete" | "turn_aborted")
+            )
+        {
+            self.substantive = false;
+            self.open_calls.clear();
+            return;
+        }
+        if record["type"] == "response_item"
+            && let Some(id) = payload["call_id"].as_str()
+        {
+            match payload["type"].as_str() {
+                Some("function_call" | "local_shell_call" | "custom_tool_call") => {
+                    self.open_calls.insert(id.to_owned());
+                }
+                Some(
+                    "function_call_output" | "local_shell_call_output" | "custom_tool_call_output",
+                ) => {
+                    self.open_calls.remove(id);
+                }
+                _ => {}
+            }
+        }
+        if !self.substantive {
+            let ir = crate::adapter::codex::parse_records_after(
+                [(0, &record)],
+                self.header.as_ref(),
+                true,
+            );
+            self.substantive = ir.events.iter().any(|event| event.kind != EventKind::Other);
+        }
+    }
+
+    fn closed(&self) -> bool {
+        self.substantive
+            && self.open_calls.is_empty()
+            && self
+                .header
+                .as_ref()
+                .is_some_and(|header| !crate::adapter::codex::delegated_header(header))
+    }
+}
+
+pub(super) fn observe_queued_stop(lk: &Link, retain_source: bool) -> crate::Result<ObservedStop> {
+    use sha2::Digest as _;
+    use std::io::Write as _;
+    if lk.source == "claude-code"
+        && lk.native_binding.is_none()
+        && lk
+            .resolve()
+            .and_then(|path| std::fs::metadata(path).ok())
+            .is_some_and(|info| info.len() > storage::MAX_MATERIALIZED_BYTES as u64)
+    {
+        return large_native::observe_claude(lk, retain_source).context(StopInputUnavailable);
+    }
     if lk.source != "codex" {
-        let receipt = observe_stop(lk);
+        let completion = observe_stop(lk);
         let path = lk
             .resolve()
             .context("the Stop's native source is unavailable")?
             .canonicalize()?;
-        return Ok((path, lk.read_bytes()?, receipt));
+        let identity = lk.read_bytes()?;
+        let boundary = StopReceipt {
+            bytes: identity.len(),
+            sha256: hex::encode(sha2::Sha256::digest(&identity)),
+        };
+        return Ok(ObservedStop {
+            path,
+            boundary,
+            completion,
+            identity,
+            spool: None,
+        });
     }
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
-    let limits = crate::adapter::native_snapshot::Limits {
-        bytes: 16 * 1024 * 1024,
-        records: 32_768,
-        working_bytes: 64 * 1024 * 1024,
-        lookup_entries: 16_384,
+    let mut spool = retain_source.then(tempfile::tempfile).transpose()?;
+    let mut evidence = CodexStopEvidence::default();
+    let mut hash = sha2::Sha256::new();
+    let mut bytes = 0usize;
+    let mut identity = Vec::new();
+    let path = lk
+        .visit_codex_stop_records(|line| {
+            if bytes == 0 {
+                identity.extend_from_slice(line);
+            }
+            bytes = bytes
+                .checked_add(line.len())
+                .context("native source position overflow")?;
+            hash.update(line);
+            evidence.observe(line);
+            if let Some(spool) = &mut spool {
+                spool.write_all(line)?;
+            }
+            Ok(())
+        })
+        .context(StopInputUnavailable)?;
+    let boundary = StopReceipt {
+        bytes,
+        sha256: hex::encode(hash.finalize()),
     };
-    let (path, bytes) = lk
-        .read_codex_stop_bytes(limits, deadline)
-        .map_err(|_| StopInputUnavailable)?;
-    let receipt = queued_codex_receipt(&bytes, limits, deadline)?;
-    Ok((path, bytes, receipt))
-}
-
-/// An expired or oversized observation is a refusal, never a receipt-free successful admission.
-fn queued_codex_receipt(
-    bytes: &[u8],
-    limits: crate::adapter::native_snapshot::Limits,
-    deadline: std::time::Instant,
-) -> crate::Result<Option<StopReceipt>> {
-    anyhow::ensure!(std::time::Instant::now() < deadline, StopInputUnavailable);
-    anyhow::ensure!(
-        bytes.len() <= limits.bytes
-            && bytes
-                .iter()
-                .filter(|byte| **byte == b'\n')
-                .take(limits.records + 1)
-                .count()
-                <= limits.records,
-        StopInputUnavailable
-    );
-    let receipt = codex_stop_receipt(bytes);
-    // Parsing and ordinary filesystem reads cannot be interrupted portably; late results refuse.
-    anyhow::ensure!(std::time::Instant::now() < deadline, StopInputUnavailable);
-    Ok(receipt)
+    let completion = evidence.closed().then(|| boundary.clone());
+    Ok(ObservedStop {
+        path,
+        boundary,
+        completion,
+        identity,
+        spool,
+    })
 }
 
 /// A Codex Stop's receipt for the bytes its hook read, if they hold a finished execution.
@@ -1774,15 +1886,17 @@ fn turn_chunks(region: &str, ir: &Session, open: &[OpenCall]) -> Vec<Chunk> {
     if ends.is_empty() || *ends.last().unwrap() != region.len() {
         ends.push(region.len()); // the last line carries no newline
     }
-    let chain = crate::domain::turn::chain_of(ir);
     let groups = crate::domain::turn::groups_of(ir);
     let mut chunks: Vec<Option<Chunk>> = vec![];
-    for (i, g) in groups.iter().enumerate() {
+    for g in &groups {
         let end_line = g.iter().filter_map(|&j| ir.events[j].line).max();
         // ends[i] is the byte offset after line i; the end of line l is ends[l].
         let end_byte = end_line.map(|l| ends.get(l).copied().unwrap_or(region.len()));
         let events = g.len();
-        let dropped = chain.turns.get(i).map(|t| t.dropped).unwrap_or(0);
+        let dropped = g
+            .iter()
+            .filter(|&&index| ir.events[index].kind == EventKind::Other)
+            .count();
         let ended_at = g
             .iter()
             .filter_map(|&j| ir.events[j].timestamp.as_deref())
@@ -2607,45 +2721,6 @@ fn settle_local_telemetry_inner(
         return Ok(ExitCode::Policy);
     }
 
-    // A transcript past what one saved conversation holds is refused before it is read. Settling
-    // reads it several times over, so one left for the snapshot limit to refuse at the end runs
-    // the computer out of memory first, with nothing said.
-    let cap = crate::domain::storage::MAX_MATERIALIZED_BYTES as u64;
-    let streamable = lk.source == "codex"
-        && opts.historical
-        && lk.baseline_bytes.is_none()
-        && requested.is_none();
-    if opts.codex_import.max_executions.is_some() && !streamable {
-        anyhow::bail!("this claim cannot be imported in bounded Codex executions");
-    }
-    if streamable
-        && (opts.codex_import.max_executions.is_some()
-            || lk
-                .native_checkpoint
-                .as_ref()
-                .is_some_and(|saved| saved.bytes >= cap))
-    {
-        return large_codex::import(store, &repo, branch, lk, owner, &opts);
-    }
-    if let Some(size) = lk
-        .resolve()
-        .and_then(|path| std::fs::metadata(path).ok())
-        .map(|metadata| metadata.len())
-        .filter(|size| *size > cap)
-    {
-        if streamable {
-            return large_codex::import(store, &repo, branch, lk, owner, &opts);
-        }
-        ui::error(&format!(
-            "this conversation's transcript is {} MB, more than the {} MB agit saves as one conversation, so it wasn't saved",
-            size >> 20,
-            cap >> 20
-        ));
-        ui::hint(
-            "start a new conversation to go on saving; this one stays as it is on this computer",
-        );
-        return Ok(ExitCode::Policy);
-    }
     // Source selection and settlement share one immutable branch parent.
     let settlement_tip = optional_branch_commit(&repo, &format!("refs/heads/{branch}"))?;
     let queued_prefix = requested.as_ref().map(|request| {
@@ -2655,37 +2730,103 @@ fn settle_local_telemetry_inner(
             sha256: sha256.to_owned(),
         }
     });
-    let prepared = if requested.is_some() || lk.source == "claude-code" && opts.completed_only {
+    let streamable_runtime =
+        lk.source == "codex" || (lk.source == "claude-code" && lk.native_binding.is_none());
+    let streamable = streamable_runtime
+        && lk.baseline_bytes.is_none()
+        && settlement_tip.is_some()
+        && opts.message.is_none()
+        && (opts.historical || std::env::var_os(SUPERVISOR_RESULT_ENV).is_none());
+    if opts.codex_import.max_executions.is_some() {
+        anyhow::ensure!(
+            streamable && requested.is_none(),
+            "this claim cannot be imported in separate native executions"
+        );
+        return large_native::import(store, &repo, branch, lk, owner, &opts);
+    }
+    let cap = crate::domain::storage::MAX_MATERIALIZED_BYTES as u64;
+    let large_source = queued_prefix
+        .as_ref()
+        .is_some_and(|receipt| receipt.bytes as u64 > cap)
+        || lk
+            .native_checkpoint
+            .as_ref()
+            .is_some_and(|checkpoint| checkpoint.bytes > cap)
+        || lk
+            .resolve()
+            .and_then(|path| std::fs::metadata(path).ok())
+            .is_some_and(|metadata| metadata.len() > cap);
+    let prepared = if (requested.is_some() && !large_source)
+        || (lk.source == "claude-code" && opts.completed_only)
+    {
         None
     } else {
         continuation::Prepared::read(&lk, &repo, settlement_tip.as_deref()).filter(|prepared| {
-            requested.is_none()
-                || queued_prefix
-                    .as_ref()
-                    .is_none_or(|receipt| prepared.proves(receipt))
+            queued_prefix
+                .as_ref()
+                .is_none_or(|receipt| prepared.proves(receipt))
         })
     };
+    let read = (prepared.is_none() && !large_source).then(|| lk.read_bytes());
+    let needs_stream = read
+        .as_ref()
+        .and_then(|read| read.as_ref().err())
+        .is_some_and(|error| {
+            use crate::adapter::native_snapshot::{BudgetHit, Limit, Unavailable};
+            matches!(
+                error.downcast_ref(),
+                Some(
+                    Unavailable::Limit(BudgetHit {
+                        limit: Limit::Bytes | Limit::WorkingBytes | Limit::Records,
+                        ..
+                    }) | Unavailable::Changed
+                )
+            )
+        });
+    if prepared.is_none() && streamable && (large_source || needs_stream) {
+        if let Some(request) = requested {
+            let boundary = queued_prefix
+                .as_ref()
+                .expect("a queued save has an input boundary");
+            let memory_link = lk.clone();
+            let superseded = lk
+                .native_checkpoint
+                .as_ref()
+                .is_some_and(|checkpoint| checkpoint.bytes > boundary.bytes as u64);
+            let code =
+                large_native::save_stop(store, &repo, branch, lk, owner, &opts, boundary, request)?;
+            if code == ExitCode::Ok {
+                let memory = if superseded {
+                    crate::domain::stop_requests::MemoryOutcome::Superseded
+                } else {
+                    collect_settlement_memory(&primary, branch, slug, &memory_link, true, quiet)?
+                };
+                let current =
+                    link::get_checked(store, &memory_link.source, &memory_link.session_id)?
+                        .context("the queued Stop's Link is unavailable after settlement")?;
+                let tip = optional_branch_commit(&primary, &format!("refs/heads/{branch}"))?;
+                request.settled(&primary, &current, tip.as_deref(), true, memory)?;
+            }
+            return Ok(code);
+        }
+        let memory_link = lk.clone();
+        let code = large_native::import(store, &repo, branch, lk, owner, &opts)?;
+        if code == ExitCode::Ok && !opts.historical {
+            collect_settlement_memory(&primary, branch, slug, &memory_link, false, quiet)?;
+        }
+        return Ok(code);
+    }
+    if prepared.is_none() && large_source {
+        ui::error(
+            "this save requires loading the entire transcript, which exceeds its memory budget",
+        );
+        return Ok(ExitCode::Policy);
+    }
     let whole;
     let bytes = if let Some(prepared) = &prepared {
         prepared.bytes.as_slice()
     } else {
-        let read = lk.read_bytes();
-        if streamable
-            && read.as_ref().is_err_and(|error| {
-                matches!(
-                    error.downcast_ref::<crate::adapter::native_snapshot::Unavailable>(),
-                    Some(crate::adapter::native_snapshot::Unavailable::Limit(
-                        crate::adapter::native_snapshot::BudgetHit {
-                            limit: crate::adapter::native_snapshot::Limit::Bytes
-                                | crate::adapter::native_snapshot::Limit::WorkingBytes,
-                            ..
-                        }
-                    )) | Some(crate::adapter::native_snapshot::Unavailable::Changed)
-                )
-            })
-        {
-            return large_codex::import(store, &repo, branch, lk, owner, &opts);
-        }
+        let read = read.expect("whole-source saving has an admitted read");
         whole = read.map_err(|e| {
             if requested.is_some() {
                 e.context(QueuedInputUnavailable)
@@ -2811,46 +2952,18 @@ fn settle_local_telemetry_inner(
     // compares it against the post-settlement watermark, and since the memory commit lands after
     // the transcript commits, the receipt moves forward with it; when there is only memory and no
     // new turn, the receipt is written here too.
-    use crate::domain::stop_requests::MemoryOutcome;
-    let mut memory = MemoryOutcome::NotApplicable;
-    if code == ExitCode::Ok
-        && let Some(cwd) = memory_link.cwd.as_deref()
-    {
-        if requested.is_some() {
-            super::hooks::clean_runtime_memory(&memory_link.source, Some(Path::new(cwd)));
-        }
-        match super::memory::collect(&primary, branch, slug, &memory_link.source, Path::new(cwd)) {
-            Ok(Some(report)) => {
-                memory = if report.tracking_off {
-                    MemoryOutcome::TrackingOff
-                } else {
-                    MemoryOutcome::Collected {
-                        changed: report.commit.is_some(),
-                        withheld: !report.refused.is_empty()
-                            || !report.pending.is_empty()
-                            || !report.not_text.is_empty()
-                            || !report.privacy_excluded.is_empty(),
-                        warnings: !report.warnings.is_empty(),
-                    }
-                };
-                // Record the receipt before reporting: the commit is a fact, and a warning in
-                // the report (the baseline was not written) does not change it.
-                if let Some(commit) = &report.commit {
-                    record_supervisor_result(commit)?;
-                }
-                if !quiet {
-                    super::memory::report_collect(&report, branch);
-                }
-            }
-            Ok(None) => {}
-            Err(error) => {
-                memory = MemoryOutcome::Failed;
-                if !quiet {
-                    ui::warning(&format!("memory was not collected: {error:#}"));
-                }
-            }
-        }
-    }
+    let memory = if code == ExitCode::Ok {
+        collect_settlement_memory(
+            &primary,
+            branch,
+            slug,
+            &memory_link,
+            requested.is_some(),
+            quiet,
+        )?
+    } else {
+        crate::domain::stop_requests::MemoryOutcome::NotApplicable
+    };
     if milestone && !quiet {
         super::memory::remind_pending(&primary, branch);
     }
@@ -2898,6 +3011,55 @@ fn settle_local_telemetry_inner(
         }
     }
     Ok(code)
+}
+
+fn collect_settlement_memory(
+    primary: &Repo,
+    branch: &str,
+    slug: &str,
+    memory_link: &Link,
+    queued: bool,
+    quiet: bool,
+) -> crate::Result<crate::domain::stop_requests::MemoryOutcome> {
+    use crate::domain::stop_requests::MemoryOutcome;
+    let mut memory = MemoryOutcome::NotApplicable;
+    if let Some(cwd) = memory_link.cwd.as_deref() {
+        if queued {
+            super::hooks::clean_runtime_memory(&memory_link.source, Some(Path::new(cwd)));
+        }
+        match super::memory::collect(primary, branch, slug, &memory_link.source, Path::new(cwd)) {
+            Ok(Some(report)) => {
+                memory = if report.tracking_off {
+                    MemoryOutcome::TrackingOff
+                } else {
+                    MemoryOutcome::Collected {
+                        changed: report.commit.is_some(),
+                        withheld: !report.refused.is_empty()
+                            || !report.pending.is_empty()
+                            || !report.not_text.is_empty()
+                            || !report.privacy_excluded.is_empty(),
+                        warnings: !report.warnings.is_empty(),
+                    }
+                };
+                // Record the receipt before reporting: the commit is a fact, and a warning in
+                // the report (the baseline was not written) does not change it.
+                if let Some(commit) = &report.commit {
+                    record_supervisor_result(commit)?;
+                }
+                if !quiet {
+                    super::memory::report_collect(&report, branch);
+                }
+            }
+            Ok(None) => {}
+            Err(error) => {
+                memory = MemoryOutcome::Failed;
+                if !quiet {
+                    ui::warning(&format!("memory was not collected: {error:#}"));
+                }
+            }
+        }
+    }
+    Ok(memory)
 }
 
 /// Each archive or file edge must preserve the runtime's materialized context before its
@@ -7048,32 +7210,12 @@ mod tests {
             |text: &str, completed_only, fresh| settle_with(text, completed_only, &[], fresh);
         // What the Stop hook passes: the receipt is refused or names the bytes the hook read.
         let stop = |text: &str| {
-            use crate::adapter::native_snapshot::Limits;
-            let limits = Limits {
-                bytes: text.len(),
-                records: text.lines().count(),
-                ..Limits::default()
-            };
-            let deadline = || std::time::Instant::now() + std::time::Duration::from_secs(30);
-            let receipt = queued_codex_receipt(text.as_bytes(), limits, deadline())
-                .unwrap()
-                .expect("a finished execution");
-            assert_eq!(Some(receipt.clone()), codex_stop_receipt(text.as_bytes()));
-            for exceeded in [
-                Limits {
-                    bytes: limits.bytes - 1,
-                    ..limits
-                },
-                Limits {
-                    records: limits.records - 1,
-                    ..limits
-                },
-            ] {
-                assert!(queued_codex_receipt(text.as_bytes(), exceeded, deadline()).is_err());
+            let mut evidence = CodexStopEvidence::default();
+            for line in text.split_inclusive('\n') {
+                evidence.observe(line.as_bytes());
             }
-            assert!(
-                queued_codex_receipt(text.as_bytes(), limits, std::time::Instant::now()).is_err()
-            );
+            assert!(evidence.closed());
+            let receipt = codex_stop_receipt(text.as_bytes()).expect("a finished execution");
             assert_eq!(receipt.bytes, text.len());
             let persisted = serde_json::to_vec(&receipt).unwrap();
             let receipt: StopReceipt = serde_json::from_slice(&persisted).unwrap();
