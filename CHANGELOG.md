@@ -8,6 +8,15 @@ its [GitHub Release](https://github.com/Einsia/agent-git/releases), and the
 
 ## [Unreleased]
 
+## [0.2.81] - 2026-12-10
+
+### Fixed
+
+- AGit streams large Codex and Claude Code session histories when saving from
+  their native logs. Automatic saves and `agit commit` can finish even when a
+  whole transcript would be too large to load at once. Plain v1 sessions can
+  also be published to a Hub that supports streaming large histories.
+
 ## [0.2.80] - 2026-12-09
 
 ### Fixed
