@@ -56,9 +56,9 @@ pub(super) struct Projector {
     at: Option<String>,
     /// That commit's LOG.
     log: Vec<String>,
-    /// The bytes its LOG and its distinct events take, as materializing it would count them.
+    /// Expanded LOG bytes used by the debug comparison with the materializing projector.
+    #[cfg(debug_assertions)]
     log_bytes: usize,
-    unique_bytes: usize,
     /// The record rule after every LOG occurrence, duplicates included.
     sequence: PublishedSequence,
     /// This device's delivery records spent on the tool-step contexts read so far, as
@@ -244,42 +244,13 @@ impl Projector {
             .iter()
             .map(|id| size(id))
             .collect::<Result<Vec<_>>>()?;
-        let unique_bytes = self
-            .unique_bytes
-            .checked_add(fresh_sizes.values().sum())
-            .context("unique event byte count overflow")?;
-        let log_bytes = self
-            .log_bytes
-            .checked_add(sizes.iter().sum())
-            .context("materialized size overflow")?;
-        let mut view_bytes = 0usize;
-        for id in &view {
-            view_bytes = view_bytes
-                .checked_add(size(id)?)
-                .context("materialized size overflow")?;
-        }
+        #[cfg(debug_assertions)]
+        let log_bytes = sizes
+            .iter()
+            .fold(self.log_bytes, |total, size| total.saturating_add(*size));
         let prefix = published
             .and_then(|published| published.prefix.as_ref())
             .filter(|_| start == 0);
-        if continues && log.ends_with(&view) {
-            storage::check_materialized_bounds(
-                unique_bytes - self.unique_bytes,
-                log_bytes - self.log_bytes,
-                view_bytes.min(log_bytes - self.log_bytes),
-            )?;
-        } else if let Some(prefix) = prefix.filter(|_| log.ends_with(&view)) {
-            let tail_bytes =
-                sizes[prefix.source_lines..]
-                    .iter()
-                    .try_fold(0usize, |total, bytes| {
-                        total
-                            .checked_add(*bytes)
-                            .context("appended LOG size overflow")
-                    })?;
-            storage::check_materialized_bounds(tail_bytes, tail_bytes, view_bytes.min(tail_bytes))?;
-        } else {
-            storage::check_materialized_bounds(unique_bytes, log_bytes, view_bytes)?;
-        }
 
         // The records this snapshot shares with the source parent whose LOG its own extends go
         // out as that parent's public commit published them. A projector that continues from
@@ -473,8 +444,10 @@ impl Projector {
         self.entries = entries;
         self.occurrences = occurrences;
         self.rewritten = rewritten;
-        self.log_bytes = log_bytes;
-        self.unique_bytes = unique_bytes;
+        #[cfg(debug_assertions)]
+        {
+            self.log_bytes = log_bytes;
+        }
         match &added {
             Some(added) => self
                 .held

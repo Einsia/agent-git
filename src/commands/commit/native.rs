@@ -49,8 +49,6 @@ pub(super) struct Settled {
     ids: Vec<String>,
     /// The event files the ids name, all present in the base.
     paths: std::collections::BTreeSet<String>,
-    /// What the settled event bodies take in all, as the snapshot limits count it.
-    bytes: usize,
     /// Where the settled part ends: after the line of the last settled event, as the continuity
     /// compare's boundary falls.
     end: usize,
@@ -77,7 +75,7 @@ impl Settled {
         raw: &str,
         checkpoint: usize,
     ) -> Result<Option<Self>> {
-        let (ids, paths, bytes) = Self::load(repo, tip)?;
+        let (ids, paths) = Self::load(repo, tip)?;
         // One event per line that parses, as wrapping and the continuity compare count them; the
         // part ends after the line of the last settled event.
         let mut counts = vec![0];
@@ -99,7 +97,6 @@ impl Settled {
         Ok(Some(Self {
             ids,
             paths,
-            bytes,
             end,
             counts,
             view_start: None,
@@ -109,38 +106,16 @@ impl Settled {
     fn load(
         repo: &crate::domain::repo::Repo,
         tip: &str,
-    ) -> Result<(Vec<String>, std::collections::BTreeSet<String>, usize)> {
-        let log =
-            repo.git_bytes_result(&["cat-file", "blob", &format!("{tip}:{}", meta::LOG_FILE)])?;
-        let ids = storage::parse_sequence(std::str::from_utf8(&log)?)?;
-        let mut sizes = BTreeMap::new();
-        let listing = repo.git(&["ls-tree", "-r", "-l", tip, "--", meta::EVENTS_DIR])?;
-        for entry in listing.lines() {
-            let (fields, path) = entry
-                .split_once('\t')
-                .context("ls-tree entry without a path")?;
-            let mut fields = fields.split_whitespace();
-            let (Some(_), Some("blob"), Some(_), Some(size)) =
-                (fields.next(), fields.next(), fields.next(), fields.next())
-            else {
-                anyhow::bail!("invalid settled event tree");
-            };
-            sizes.insert(path.to_owned(), size.parse::<usize>()?);
-        }
-        let mut paths = std::collections::BTreeSet::new();
-        let mut bytes = 0usize;
-        for id in &ids {
-            let path = meta::event_path(id)?;
-            let Some(size) = sizes.get(&path) else {
-                anyhow::bail!("invalid settled event tree");
-            };
-            bytes = bytes.checked_add(*size).context("LOG size overflow")?;
-            paths.insert(path);
-        }
-        if bytes > storage::MAX_MATERIALIZED_BYTES || ids.len() > storage::MAX_SEQUENCE_EVENTS {
-            anyhow::bail!("settled sequence exceeds its limits");
-        }
-        Ok((ids, paths, bytes))
+    ) -> Result<(Vec<String>, std::collections::BTreeSet<String>)> {
+        let (ids, _) = storage::local_v1_sequences(repo.root(), tip)?
+            .context("expected a settled v1 sequence")?;
+        let names = ids.iter().map(String::as_str).collect::<Vec<_>>();
+        storage::local_event_sizes(repo.root(), tip, &names)?;
+        let paths = ids
+            .iter()
+            .map(|id| meta::event_path(id))
+            .collect::<Result<_>>()?;
+        Ok((ids, paths))
     }
 
     pub(super) fn replay(
@@ -150,7 +125,7 @@ impl Settled {
         events_before: usize,
         view_start: usize,
     ) -> Result<Self> {
-        let (ids, paths, bytes) = Self::load(repo, tip)?;
+        let (ids, paths) = Self::load(repo, tip)?;
         let mut counts = vec![events_before];
         for line in context.split_inclusive('\n') {
             let count = counts
@@ -180,7 +155,6 @@ impl Settled {
         Ok(Self {
             ids,
             paths,
-            bytes,
             end: context.len(),
             counts,
             view_start: Some(view_start),
@@ -243,7 +217,7 @@ impl NativeSnapshots {
             Some(settled) => (
                 settled.end,
                 settled.counts.len() - 1,
-                storage::SnapshotLog::<[u8; 32]>::after(settled.ids.clone(), settled.bytes)?,
+                storage::SnapshotLog::<[u8; 32]>::after(settled.ids.clone())?,
             ),
             None => (0, 0, storage::SnapshotLog::<[u8; 32]>::default()),
         };
@@ -276,7 +250,7 @@ impl NativeSnapshots {
             "snapshot end is not a source line boundary"
         );
         // The complete closed prefix is validated before any objects are written. This also
-        // checks cross-turn event collisions and the aggregate materialization limit.
+        // checks cross-turn event collisions and the sequence framing.
         let (ids, pending) = log.into_parts();
         let mut compact_lines: Vec<_> = session
             .events

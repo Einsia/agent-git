@@ -3,7 +3,7 @@ use crate::adapter::native_snapshot::{self, Limit, Limits, Source, Stage, Unavai
 use std::collections::HashSet;
 use std::io::{BufRead, BufReader, Read};
 
-const RECORD_BYTES: usize = 8 * 1024 * 1024;
+const RECORD_BYTES: usize = crate::domain::storage::MAX_EVENT_BYTES;
 
 fn read_record(reader: &mut impl BufRead, line: &mut Vec<u8>) -> native_snapshot::Result<usize> {
     line.clear();

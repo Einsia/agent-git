@@ -613,7 +613,7 @@ pub(crate) fn finish_unchanged(
     verify_unchanged(file, path, opened)
 }
 
-pub(super) fn verify_unchanged(
+pub(crate) fn verify_unchanged(
     file: &std::fs::File,
     path: &Path,
     opened: &std::fs::Metadata,

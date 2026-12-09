@@ -423,22 +423,25 @@ impl Link {
         adapter.read_native_bytes_at(&self.session_id, &p)
     }
 
-    /// Stop admission reads a bounded logical stream while the native execution is stopped.
+    /// Stream the frozen native input while the execution's Stop hook is active.
     #[cfg(feature = "cli")]
-    pub(crate) fn read_codex_stop_bytes(
+    pub(crate) fn visit_codex_stop_records(
         &self,
-        limits: adapter::native_snapshot::Limits,
-        deadline: std::time::Instant,
-    ) -> Result<(PathBuf, Vec<u8>)> {
+        emit: impl FnMut(&[u8]) -> Result<()>,
+    ) -> Result<PathBuf> {
         anyhow::ensure!(
             self.source == "codex",
             "a Codex Stop requires a Codex claim"
         );
+        #[cfg(feature = "rc")]
         if self.native_binding.is_some() {
-            self.read_source_stop_bytes(limits, deadline)
-        } else {
-            adapter::codex::read_stop_bytes(&self.session_id, limits, deadline)
+            return self.visit_bound_records(true, emit);
         }
+        anyhow::ensure!(
+            self.native_binding.is_none(),
+            "native source reads require runtime support"
+        );
+        adapter::codex::visit_stop_records(&self.session_id, emit)
     }
 
     /// Read the transcript.

@@ -44,7 +44,7 @@ impl Budget {
     fn for_input(self, bytes: usize) -> Duration {
         match self {
             Self::Live => LIVE_BUDGET,
-            Self::ImportRecord => DURABLE_CAP,
+            Self::ImportRecord => Duration::MAX,
             Self::Durable => {
                 let mib = u32::try_from(bytes.div_ceil(1024 * 1024)).unwrap_or(u32::MAX);
                 DURABLE_BASE
@@ -230,7 +230,8 @@ impl Process {
         let id = self.next_id;
         let request = Request {
             id,
-            deadline_ms: u64::try_from(remaining.as_millis()).unwrap_or(u64::MAX),
+            deadline_ms: u64::try_from(remaining.as_millis())
+                .unwrap_or(worker::NO_REQUEST_DEADLINE),
             repo: repo.map(Path::to_owned),
             mode,
             text: text.to_owned(),
@@ -246,10 +247,15 @@ impl Process {
         })?;
         let started = Instant::now();
         loop {
-            match self
-                .receive
-                .recv_timeout(remaining.saturating_sub(started.elapsed()))
-            {
+            let response = if remaining == Duration::MAX {
+                self.receive
+                    .recv()
+                    .map_err(|_| mpsc::RecvTimeoutError::Disconnected)
+            } else {
+                self.receive
+                    .recv_timeout(remaining.saturating_sub(started.elapsed()))
+            };
+            match response {
                 Ok(Ok(response)) if response.id == id => return Ok(response.outcome),
                 Ok(Ok(_)) => continue,
                 Ok(Err(error)) => return Err(Failure::Protocol(error)),

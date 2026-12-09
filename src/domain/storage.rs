@@ -464,16 +464,19 @@ pub fn snapshot_files(
 /// What a [`SnapshotLog`] keeps of each event besides its id: the bytes themselves, or only a
 /// digest of them for a caller that writes each body later from where it came.
 pub(crate) trait Retained: PartialEq + Sized {
+    const STORES_BODY: bool;
     fn of(line: &str) -> Self;
 }
 
 impl Retained for Vec<u8> {
+    const STORES_BODY: bool = true;
     fn of(line: &str) -> Self {
         line.as_bytes().to_vec()
     }
 }
 
 impl Retained for [u8; 32] {
+    const STORES_BODY: bool = false;
     fn of(line: &str) -> Self {
         Sha256::digest(line.as_bytes()).into()
     }
@@ -499,22 +502,16 @@ impl<R> Default for SnapshotLog<R> {
 }
 
 impl<R: Retained> SnapshotLog<R> {
-    /// A LOG that goes on after `ids`, settled events whose bodies take `bytes` in all and are
-    /// already stored: the limits count them, and nothing is kept of them.
+    /// Prepare an append from authenticated event ids. The old bodies stay in Git.
     #[cfg(feature = "cli")]
-    pub(crate) fn after(ids: Vec<String>, bytes: usize) -> Result<Self> {
-        anyhow::ensure!(
-            bytes <= MAX_MATERIALIZED_BYTES,
-            "LOG exceeds the snapshot byte limit"
-        );
+    pub(crate) fn after(ids: Vec<String>) -> Result<Self> {
         anyhow::ensure!(
             ids.len() <= MAX_SEQUENCE_EVENTS,
             "LOG exceeds the snapshot event limit"
         );
         Ok(Self {
             ids,
-            files: BTreeMap::new(),
-            bytes,
+            ..Self::default()
         })
     }
 
@@ -523,14 +520,19 @@ impl<R: Retained> SnapshotLog<R> {
             line.len() <= MAX_EVENT_BYTES,
             "LOG event exceeds the event byte limit"
         );
-        let bytes = self
-            .bytes
-            .checked_add(line.len())
-            .context("LOG size overflow")?;
-        anyhow::ensure!(
-            bytes <= MAX_MATERIALIZED_BYTES,
-            "LOG exceeds the snapshot byte limit"
-        );
+        let bytes = if R::STORES_BODY {
+            let bytes = self
+                .bytes
+                .checked_add(line.len())
+                .context("LOG size overflow")?;
+            anyhow::ensure!(
+                bytes <= MAX_MATERIALIZED_BYTES,
+                "LOG exceeds the snapshot byte limit"
+            );
+            bytes
+        } else {
+            0
+        };
         anyhow::ensure!(
             self.ids.len() < MAX_SEQUENCE_EVENTS,
             "LOG exceeds the snapshot event limit"
@@ -1259,24 +1261,6 @@ pub(crate) fn local_v1_sequences(
         anyhow::bail!("VIEW references event {id} which is not reachable from LOG");
     }
     Ok(Some((log, view)))
-}
-
-/// The bounds [`materialize_pair_local`] puts on a v1 snapshot, checked from summed event sizes
-/// by a reader that does not materialize it: the snapshot's distinct event bytes, and the LOG and
-/// the VIEW as they would expand, each within [`MAX_MATERIALIZED_BYTES`]. A snapshot one refuses
-/// is refused by the other.
-#[cfg(feature = "cli")]
-pub(crate) fn check_materialized_bounds(unique: usize, log: usize, view: usize) -> Result<()> {
-    let limit = MAX_MATERIALIZED_BYTES;
-    read_limit(unique <= limit, || {
-        format!("unique event bytes exceed the {limit}-byte snapshot limit")
-    })?;
-    for total in [log, view] {
-        read_limit(total <= limit, || {
-            format!("materialized transcript exceeds the {limit}-byte limit")
-        })?;
-    }
-    validate_pair_result_bound(log, view, limit)
 }
 
 /// The stored size of each event `ids` names in the immutable local snapshot `commit`, read

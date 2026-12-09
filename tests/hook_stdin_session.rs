@@ -720,16 +720,27 @@ fn codex_stop_admission_pins_its_prefix_and_refuses_incomplete_inspection() {
         child.stdin.take().unwrap().write_all(record(serde_json::json!({"session_id":A,"cwd":lab.work,"transcript_path":path,"hook_event_name":"Stop"})).as_bytes()).unwrap();
         child.wait_with_output().unwrap()
     };
-    fs::OpenOptions::new()
-        .write(true)
-        .open(&path)
-        .unwrap()
-        .set_len(16 * 1024 * 1024 + 1)
-        .unwrap();
-    let refused = stop();
-    assert!(!refused.status.success(), "{refused:?}");
-    assert!(String::from_utf8_lossy(&refused.stdout).contains("this Stop was not queued"));
-    assert!(queue.pending().unwrap().is_empty());
+    // A short unfinished record and a record over the v1 event budget both fail before enqueue.
+    for trailing_bytes in [1, storage::MAX_EVENT_BYTES + 1] {
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_len((first.len() + trailing_bytes) as u64)
+            .unwrap();
+        let refused = stop();
+        assert_eq!(
+            refused.status.code(),
+            Some(agit::ExitCode::Precondition as i32),
+            "{refused:?}"
+        );
+        assert!(
+            String::from_utf8_lossy(&refused.stdout)
+                .contains("automatic saving could not verify this Stop's native source"),
+            "{refused:?}"
+        );
+        assert!(queue.pending().unwrap().is_empty());
+    }
     fs::write(&path, &first).unwrap();
     let cold = path.with_extension("jsonl.zst");
     fs::write(

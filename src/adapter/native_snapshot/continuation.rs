@@ -46,9 +46,6 @@ pub(crate) fn read(
         length = length
             .checked_add(size)
             .ok_or(Unavailable::BudgetExceeded)?;
-        if length > super::MAX_CAPTURE_BYTES as u64 {
-            return Err(Unavailable::BudgetExceeded);
-        }
         let (file, metadata) = open_unchanged(&carrier.path, |_| Ok(()))?;
         if carrier.end > metadata.len() {
             return Ok(None);
@@ -58,6 +55,11 @@ pub(crate) fn read(
     let Some(tail_size) = length.checked_sub(checkpoint) else {
         return Ok(None);
     };
+    // Only the replay ranges and the unsaved tail are retained. The authenticated prefix
+    // is read through a fixed buffer, even if its carrier is much larger.
+    if tail_size > (super::MAX_CAPTURE_BYTES as u64).saturating_sub(context_size) {
+        return Err(Unavailable::BudgetExceeded);
+    }
     let mut context = Vec::new();
     for (index, record) in records.iter().enumerate() {
         let size = (record.end - record.start)

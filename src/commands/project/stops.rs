@@ -401,16 +401,42 @@ impl Intent {
             path == pending.source_path,
             "project Stop native source changed"
         );
-        let bytes = claim
-            .read_bytes()
-            .map_err(|_| crate::commands::commit::QueuedInputUnavailable)?;
-        let frozen = bytes
-            .get(..pending.input.bytes)
-            .context(crate::commands::commit::QueuedInputUnavailable)?;
-        ensure!(
-            hex::encode(Sha256::digest(frozen)) == pending.input.sha256,
-            crate::commands::commit::QueuedInputUnavailable
-        );
+        let bytes = if claim.source == "codex" {
+            let mut remaining = pending.input.bytes;
+            let mut hash = Sha256::new();
+            let mut header = Vec::new();
+            let found = claim
+                .visit_codex_stop_records(|record| {
+                    if remaining == pending.input.bytes {
+                        header.extend_from_slice(record);
+                    }
+                    let n = record.len().min(remaining);
+                    hash.update(&record[..n]);
+                    remaining -= n;
+                    Ok(())
+                })
+                .context(crate::commands::commit::QueuedInputUnavailable)?;
+            ensure!(
+                found == path
+                    && remaining == 0
+                    && hex::encode(hash.finalize()) == pending.input.sha256,
+                crate::commands::commit::QueuedInputUnavailable
+            );
+            header
+        } else {
+            let bytes = claim
+                .read_bytes()
+                .context(crate::commands::commit::QueuedInputUnavailable)?;
+            let frozen = bytes
+                .get(..pending.input.bytes)
+                .context(crate::commands::commit::QueuedInputUnavailable)?;
+            ensure!(
+                hex::encode(Sha256::digest(frozen)) == pending.input.sha256,
+                crate::commands::commit::QueuedInputUnavailable
+            );
+            bytes
+        };
+        let frozen = &bytes[..bytes.len().min(pending.input.bytes)];
         ensure!(
             verify_identity(&claim, &pending.cwd, &path, frozen)?
                 == self.parents.first().map(|parent| parent.session.clone()),
@@ -642,21 +668,26 @@ pub(super) fn enqueue(project: &Project, candidate: &Candidate) -> Result<()> {
                     && record.session == candidate.session_id
             }),
     };
-    let (mut pending, bytes) = crate::commands::stop_requests::observe(
+    let (mut pending, mut observed) = crate::commands::stop_requests::observe(
         &store,
         &descriptor,
         project.repository.clone(),
         descriptor.branch.clone().unwrap_or_default(),
         repo,
         author,
+        descriptor.branch.is_none(),
     )?;
     ensure!(
         pending.cwd == candidate.cwd,
         "project Stop selected directory differs from its claim"
     );
     ensure!(
-        verify_identity(&descriptor, &candidate.cwd, &pending.source_path, &bytes)?
-            == intent.parents.first().map(|parent| parent.session.clone()),
+        verify_identity(
+            &descriptor,
+            &candidate.cwd,
+            &pending.source_path,
+            &observed.identity
+        )? == intent.parents.first().map(|parent| parent.session.clone()),
         "project Stop native parent changed during observation"
     );
     ensure!(
@@ -686,11 +717,8 @@ pub(super) fn enqueue(project: &Project, candidate: &Candidate) -> Result<()> {
                 matches!(value.state, Adoption::Accepting),
                 "project Stop first adoption is interrupted or still running"
             );
-            let prior = bytes
-                .get(..value.last_bytes)
-                .context("project Stop source shrank before first adoption")?;
             ensure!(
-                hex::encode(Sha256::digest(prior)) == value.last_sha256,
+                observed.prefix_sha256(value.last_bytes)? == value.last_sha256,
                 "project Stop source changed before first adoption"
             );
         }

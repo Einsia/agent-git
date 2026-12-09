@@ -535,6 +535,73 @@ pub fn verify_materialized_chain(repo: &Repo, source: &str, candidate: &str) -> 
     verify_materialized_chain_with_limit(repo, source, candidate, MAX_CHAIN_EDGES)
 }
 
+/// Let a streamed native checkpoint cross file commits that preserve all of its saved evidence.
+/// Comparing tree entries proves their mode and object identity without reading LOG, VIEW or any
+/// event blobs. The checkpoint remains anchored to the original turn, even after a retry.
+#[cfg(feature = "cli")]
+pub(crate) fn verify_checkpoint_file_chain(
+    repo: &Repo,
+    source: &str,
+    candidate: &str,
+) -> Result<()> {
+    validate_endpoints(source, candidate)?;
+    let entries = |commit: &str| {
+        repo.git_bytes_result(&[
+            "--literal-pathspecs",
+            "ls-tree",
+            "-z",
+            "--full-tree",
+            commit,
+            "--",
+            meta::LOG_FILE,
+            meta::VIEW_FILE,
+            meta::LEGACY_LOG_FILE,
+            meta::LEGACY_VIEW_FILE,
+            meta::EVENTS_DIR,
+            "privacy",
+        ])
+    };
+    let metadata = |commit: &str| -> Result<_> {
+        let text = repo
+            .show_raw_result(commit, meta::FILE)?
+            .context("checkpoint history has no session metadata")?;
+        ensure!(
+            text.len() <= meta::MAX_BYTES,
+            "session metadata is too large"
+        );
+        let kind = meta::parse_strict(&text, commit)?.kind;
+        let JsonFacts::Object(mut fields) = JsonFacts::parse(&text)? else {
+            anyhow::bail!("checkpoint metadata must be an object");
+        };
+        for name in ["kind", "committer_account", "milestone"] {
+            fields.remove(name);
+        }
+        Ok((kind, fields))
+    };
+    let saved_entries = entries(source)?;
+    let (_, saved_metadata) = metadata(source)?;
+    let mut current = candidate.to_owned();
+    while current != source {
+        let (kind, fields) = metadata(&current)?;
+        ensure!(
+            kind == meta::Kind::File && fields == saved_metadata,
+            "checkpoint history crosses a context-changing commit"
+        );
+        ensure!(
+            entries(&current)? == saved_entries,
+            "file commit changes saved session storage"
+        );
+        let object = repo.git_bytes_result(&["cat-file", "commit", &current])?;
+        let (_, parents) = commit_headers(&object, current.len())?;
+        let [parent] = parents
+            .try_into()
+            .ok()
+            .context("checkpoint history requires an exact single parent")?;
+        current = parent;
+    }
+    Ok(())
+}
+
 /// Late archive evidence may follow ordinary turns without borrowing their materialized context.
 /// Every stored parent edge must preserve the claimed session and its accumulated LOG evidence.
 /// View surgery, merges and layout transitions require separate admission and are refused here.

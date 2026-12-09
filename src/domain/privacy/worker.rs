@@ -49,6 +49,7 @@ pub(crate) struct Response {
 pub(crate) const WATCHDOG_FLOOR: Duration = Duration::from_secs(3);
 /// What the watchdog allows beyond the caller's own deadline.
 const WATCHDOG_MARGIN: Duration = Duration::from_secs(2);
+pub(crate) const NO_REQUEST_DEADLINE: u64 = u64::MAX;
 
 static IN_WORKER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
@@ -1205,16 +1206,14 @@ fn serve(clock: Instant, deadline: &AtomicU64) -> crate::Result<()> {
     let mut output = std::io::stdout().lock();
     loop {
         let bytes = read_frame(&mut input)?;
-        deadline.store(
-            (clock.elapsed() + WATCHDOG_FLOOR).as_millis() as u64,
-            Ordering::Release,
-        );
         let request: Request = serde_json::from_slice(&bytes)?;
-        let allowed = Duration::from_millis(request.deadline_ms) + WATCHDOG_MARGIN;
-        deadline.store(
-            (clock.elapsed() + allowed.max(WATCHDOG_FLOOR)).as_millis() as u64,
-            Ordering::Release,
-        );
+        if request.deadline_ms != NO_REQUEST_DEADLINE {
+            let allowed = Duration::from_millis(request.deadline_ms) + WATCHDOG_MARGIN;
+            deadline.store(
+                (clock.elapsed() + allowed.max(WATCHDOG_FLOOR)).as_millis() as u64,
+                Ordering::Release,
+            );
+        }
         if matches!(
             request.mode,
             Mode::FreezeHydration | Mode::HydrateFrozenJsonl | Mode::HydrationValues

@@ -2509,13 +2509,10 @@ fn a_printed_import_suggestion_runs_as_printed_and_names_a_claim_move() {
     assert!(!printed(&fresh).contains("'-y'"), "{stderr}");
 }
 
-/// A transcript larger than one saved conversation can hold is refused before agit reads it, with
-/// a line that says so and what to do. Settling reads a transcript several times over, so a save
-/// left for the snapshot limit to refuse at the end runs the computer out of memory first, and
-/// the person sees the process die with nothing said.
+/// A single oversized native record leaves the saved Claude Code tip intact.
 #[cfg(unix)]
 #[test]
-fn a_transcript_past_the_snapshot_limit_is_refused_before_it_is_read() {
+fn an_oversized_claude_code_record_does_not_move_the_saved_tip() {
     let lab = Lab::new(1);
     let (id, path) = &lab.sources[0];
     let imported = lab
@@ -2532,6 +2529,9 @@ fn a_transcript_past_the_snapshot_limit_is_refused_before_it_is_read() {
         .output()
         .unwrap();
     assert!(imported.status.success(), "{imported:?}");
+    let repo = lab.store.join("repos/me/qa");
+    let tip = || target_git(&lab, &repo, &["rev-parse", "refs/heads/long"]);
+    let before = tip();
     // Sparse: past the limit in size without the bytes on disk.
     fs::OpenOptions::new()
         .write(true)
@@ -2547,10 +2547,229 @@ fn a_transcript_past_the_snapshot_limit_is_refused_before_it_is_read() {
     assert!(!refused.status.success(), "{refused:?}");
     let said = String::from_utf8_lossy(&refused.stderr);
     assert!(
-        said.contains("more than the 512 MB agit saves as one conversation")
-            && said.contains("start a new conversation"),
+        said.contains("Claude Code rollout record exceeds the event size budget"),
         "{refused:?}"
     );
+    assert_eq!(tip(), before);
+}
+
+/// A bounded import resumes at the saved prefix and keeps a milestone for the unfinished turn.
+#[test]
+fn claude_code_streamed_import_reuses_the_saved_execution_boundary() {
+    use agit::domain::{link, meta, repo::Repo, storage, store::Store};
+    let lab = Lab::new(1);
+    let (id, path) = &lab.sources[0];
+    let execution = |prompt: &str, answer: &str| {
+        [
+            serde_json::json!({"type":"user","sessionId":id,"cwd":lab.work,"message":{"role":"user","content":prompt}}),
+            serde_json::json!({"type":"assistant","sessionId":id,"message":{"role":"assistant","stop_reason":"end_turn","content":answer}}),
+        ].map(|row| format!("{row}\n")).concat()
+    };
+    let first = execution("first request", "first closed reply");
+    let second = format!(
+        "{first}{}",
+        execution("second request", "second closed reply")
+    );
+    let pending = serde_json::json!({"type":"user","sessionId":id,"message":{"role":"user","content":"unfinished request"}});
+    fs::write(path, format!("{second}{pending}\n")).unwrap();
+    let import = |extra: &[&str]| {
+        lab.command()
+            .args([
+                "import",
+                id,
+                "--from=claude-code",
+                "--into=me/qa@stream",
+                "--max-executions=1",
+                "--yes",
+            ])
+            .args(extra)
+            .output()
+            .unwrap()
+    };
+    let repo = Repo::at(lab.store.join("repos/me/qa"));
+    let store = Store::at(lab.store.join("store"));
+    let claim = || {
+        link::get(&store, "claude-code", id)
+            .unwrap()
+            .native_checkpoint
+            .unwrap()
+    };
+    let turn = || meta::read_at_ref(&repo, "refs/heads/stream").unwrap().turn;
+    let started = import(&[
+        "--independent",
+        "--milestone",
+        "Name the first request",
+        "--milestone-turn",
+        "1",
+    ]);
+    assert!(started.status.success(), "{started:?}");
+    assert_eq!(turn(), Some(1));
+    assert_eq!(claim().bytes, first.len() as u64);
+    assert_eq!(
+        meta::read_at_ref(&repo, "refs/heads/stream")
+            .unwrap()
+            .milestone
+            .as_deref(),
+        Some("Name the first request")
+    );
+    let continued = import(&["--milestone", "Name the pending request"]);
+    assert!(continued.status.success(), "{continued:?}");
+    assert_eq!(turn(), Some(2));
+    assert_eq!(claim().bytes, second.len() as u64);
+    let (log, _) = storage::materialize_pair_at(repo.root(), "refs/heads/stream").unwrap();
+    assert!(log.contains("first closed reply") && log.contains("second closed reply"));
+    assert!(!log.contains("unfinished request"));
+    assert!(
+        meta::read_at_ref(&repo, "refs/heads/stream")
+            .unwrap()
+            .milestone
+            .is_none()
+    );
+    let reply = serde_json::json!({"type":"assistant","sessionId":id,"message":{"role":"assistant","stop_reason":"end_turn","content":"third closed reply"}});
+    let third = format!("{second}{pending}\n{reply}\n");
+    fs::write(path, &third).unwrap();
+    let finished = import(&[]);
+    assert!(finished.status.success(), "{finished:?}");
+    assert_eq!(claim().bytes, third.len() as u64);
+    assert_eq!(turn(), Some(3));
+    assert_eq!(
+        meta::read_at_ref(&repo, "refs/heads/stream")
+            .unwrap()
+            .milestone
+            .as_deref(),
+        Some("Name the pending request")
+    );
+}
+
+#[test]
+fn a_streamed_codex_checkpoint_survives_a_memory_commit() {
+    use agit::commands::{plumbing, worktree};
+    use agit::domain::{link, meta, repo::Repo, store::Store};
+
+    let lab = Lab::new(0);
+    let id = "aaaaaaaa-0000-4000-8000-000000000001";
+    let path = lab
+        .home
+        .join(".codex/sessions")
+        .join(format!("rollout-2026-09-09T00-00-00-{id}.jsonl"));
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let row = |value: serde_json::Value| format!("{value}\n");
+    let execution = |label: &str| {
+        [
+            row(serde_json::json!({"type":"event_msg","payload":{"type":"task_started"}})),
+            row(serde_json::json!({"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":label}]}})),
+            row(serde_json::json!({"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"done"}]}})),
+            row(serde_json::json!({"type":"event_msg","payload":{"type":"task_complete"}})),
+        ]
+        .concat()
+    };
+    let first = format!(
+        "{}{}",
+        row(serde_json::json!({"type":"session_meta","payload":{"id":id,"cwd":lab.work}})),
+        execution("first request")
+    );
+    fs::write(&path, &first).unwrap();
+    let import = |extra: &[&str]| {
+        lab.command()
+            .args([
+                "import",
+                id,
+                "--from=codex",
+                "--into=me/qa@stream",
+                "--max-executions=1",
+                "--yes",
+            ])
+            .args(extra)
+            .output()
+            .unwrap()
+    };
+    let initial = import(&["--independent"]);
+    assert!(initial.status.success(), "{initial:?}");
+    let repo = Repo::at(lab.store.join("repos/me/qa"));
+    let store = Store::at(lab.store.join("store"));
+    let tip = || target_git(&lab, repo.root(), &["rev-parse", "refs/heads/stream"]);
+    let first_tip = tip();
+    let checkpoint = || {
+        link::get(&store, "codex", id)
+            .unwrap()
+            .native_checkpoint
+            .unwrap()
+    };
+    assert_eq!(checkpoint().tip, first_tip);
+    let mut file = meta::read_at_ref_result(&repo, &first_tip)
+        .unwrap()
+        .unwrap();
+    file.kind = meta::Kind::File;
+    file.milestone = None;
+    let metadata = meta::to_text(&file).unwrap();
+    let checkout = || {
+        worktree::existing(&repo, "stream")
+            .unwrap()
+            .unwrap_or_else(|| repo.clone())
+    };
+    let tree = plumbing::tree_apply(
+        &repo,
+        &first_tip,
+        &[
+            (meta::FILE, Some(&metadata)),
+            ("memory/note.md", Some("retained\n")),
+        ],
+    )
+    .unwrap();
+    let memory = plumbing::commit_tree(&repo, &tree, &[&first_tip], "Collect memory").unwrap();
+    plumbing::update_branch_cas_and_refresh(&checkout(), "stream", &memory, &first_tip, false)
+        .unwrap();
+    let second = format!("{first}{}", execution("second request"));
+    fs::write(&path, &second).unwrap();
+
+    let resumed = import(&[]);
+    assert!(resumed.status.success(), "{resumed:?}");
+    let second_tip = tip();
+    assert_eq!(
+        target_git(&lab, repo.root(), &["rev-parse", "refs/heads/stream^"]),
+        memory
+    );
+    assert_eq!(
+        target_git(
+            &lab,
+            repo.root(),
+            &["show", "refs/heads/stream:memory/note.md"]
+        ),
+        "retained"
+    );
+    assert_eq!(checkpoint().tip, second_tip);
+    assert_eq!(checkpoint().bytes, second.len() as u64);
+    assert_eq!(meta::read_at_ref(&repo, &second_tip).unwrap().turn, Some(2));
+
+    let mut file = meta::read_at_ref_result(&repo, &second_tip)
+        .unwrap()
+        .unwrap();
+    file.kind = meta::Kind::File;
+    let metadata = meta::to_text(&file).unwrap();
+    let changed_tree = plumbing::tree_apply(
+        &repo,
+        &second_tip,
+        &[(meta::FILE, Some(&metadata)), (meta::VIEW_FILE, Some(""))],
+    )
+    .unwrap();
+    let changed =
+        plumbing::commit_tree(&repo, &changed_tree, &[&second_tip], "Remove VIEW").unwrap();
+    let restored_tree =
+        plumbing::tree_apply(&repo, &second_tip, &[(meta::FILE, Some(&metadata))]).unwrap();
+    let restored =
+        plumbing::commit_tree(&repo, &restored_tree, &[&changed], "Restore VIEW").unwrap();
+    plumbing::update_branch_cas_and_refresh(&checkout(), "stream", &restored, &second_tip, false)
+        .unwrap();
+    fs::write(&path, format!("{second}{}", execution("third request"))).unwrap();
+    let refused = import(&[]);
+    assert!(!refused.status.success(), "{refused:?}");
+    assert!(
+        String::from_utf8_lossy(&refused.stderr)
+            .contains("file commit changes saved session storage"),
+        "{refused:?}"
+    );
+    assert_eq!(tip(), restored);
+    assert_eq!(checkpoint().tip, second_tip);
 }
 
 /// What happens to a session between the commit that becomes the base and the next one.

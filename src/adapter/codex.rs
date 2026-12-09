@@ -823,34 +823,29 @@ pub(crate) fn read_pending_bytes(
     lineage_bytes(source, limits, false, Some(limits.records))
 }
 
-/// A Stop reads the same logical stream as capture without restoring cold carriers.
+/// A Stop selects the same native stream as capture without restoring cold carriers.
 #[cfg(feature = "cli")]
-pub(crate) fn read_stop_bytes(
+pub(crate) fn visit_stop_records(
     session: &str,
-    limits: super::native_snapshot::Limits,
-    deadline: std::time::Instant,
-) -> Result<(PathBuf, Vec<u8>)> {
-    super::native_snapshot::check_deadline(Some(deadline))?;
+    emit: impl FnMut(&[u8]) -> Result<()>,
+) -> Result<PathBuf> {
+    let limits = super::native_snapshot::Limits::default();
     let home = codex_home()?;
     let path = match super::codex_index::native_path_readonly(session, limits)? {
         Some(path) => path,
         None => super::native_snapshot::codex_carrier_in(&home, session, limits)?,
     };
     let source = plain_stop_source(session, path)?;
-    let bytes = lineage_bytes_with_lookup_until(
+    lineage_stream::visit_with_lookup(
         &source,
-        limits,
-        true,
-        Some(limits.records),
+        false,
         |id, limits| {
-            super::native_snapshot::check_deadline(Some(deadline))?;
             let path = super::native_snapshot::codex_carrier_in(&home, id, limits)?;
             plain_stop_source(id, path)
         },
-        Some(deadline),
+        emit,
     )?;
-    super::native_snapshot::check_deadline(Some(deadline))?;
-    Ok((source.path, bytes))
+    Ok(source.path)
 }
 
 #[cfg(feature = "cli")]
@@ -1500,6 +1495,26 @@ pub(crate) fn parse_records_after<T: std::borrow::Borrow<serde_json::Value>>(
     header: Option<&serde_json::Value>,
     seen_message: bool,
 ) -> Session {
+    parse_records_impl(records, header, seen_message, true)
+}
+
+/// Settlement uses event positions, timestamps and user prompts. The bodies of other
+/// events stay in native storage for protection and publication.
+#[cfg(feature = "cli")]
+pub(crate) fn parse_settlement_records<T: std::borrow::Borrow<serde_json::Value>>(
+    records: impl IntoIterator<Item = (usize, T)>,
+    header: Option<&serde_json::Value>,
+    seen_message: bool,
+) -> Session {
+    parse_records_impl(records, header, seen_message, false)
+}
+
+fn parse_records_impl<T: std::borrow::Borrow<serde_json::Value>>(
+    records: impl IntoIterator<Item = (usize, T)>,
+    header: Option<&serde_json::Value>,
+    seen_message: bool,
+    retain_bodies: bool,
+) -> Session {
     let mut id = header
         .and_then(|v| v.pointer("/payload/id")?.as_str())
         .unwrap_or_default()
@@ -1520,7 +1535,20 @@ pub(crate) fn parse_records_after<T: std::borrow::Borrow<serde_json::Value>>(
     // The line number goes into every event ([`Event::line`]); the web transcript uses it to
     // go back to the source for tool arguments and reasoning. Blank and malformed lines take
     // a number too, so the coordinate addresses that exact line in the file.
+    let mut projected = 0;
+    let discard_bodies = |events: &mut [Event], from: usize| {
+        if !retain_bodies {
+            for event in &mut events[from..] {
+                if event.kind != EventKind::UserPrompt {
+                    event.text = None;
+                    event.paths.clear();
+                }
+            }
+        }
+    };
     for (lineno, record) in records {
+        discard_bodies(&mut events, projected);
+        projected = events.len();
         let v = record.borrow();
         let ty = v.get("type").and_then(|x| x.as_str()).unwrap_or("");
         let payload = v.get("payload");
@@ -1704,6 +1732,7 @@ pub(crate) fn parse_records_after<T: std::borrow::Borrow<serde_json::Value>>(
         }
     }
     turn.close(&mut events, &mut saw_message, false);
+    discard_bodies(&mut events, projected);
 
     Session {
         id,
