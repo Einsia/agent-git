@@ -53,3 +53,38 @@ test('exhausted download failures do not publish an archive', async (t) => {
   assert.equal(attempts, 3);
   await assert.rejects(readFile(path), { code: 'ENOENT' });
 });
+
+// An exhausted download names the package, its expected digest and the restore steps: `HTTP 404` alone leaves a
+// reader nothing to act on. The restore steps chain with `&&`, so a failed download or digest mismatch never reaches
+// the upload that would put wrong bytes at the pinned path.
+test('an exhausted 404 names the package, its digest and the restore steps', async (t) => {
+  const { root, path } = await fixture(t);
+  const upstream = 'https://github.com/git-lfs/git-lfs/releases/download/v3.8.0/tool.zip';
+  const pinned = { ...tool, upstream, url: 'https://gitlab.invalid/packages/generic/windows-ci-tools/x/tool.zip' };
+  const errors = [];
+  const original = console.error;
+  console.error = (...args) => errors.push(args.join(' '));
+  t.after(() => { console.error = original; });
+  await assert.rejects(prepareArchive(pinned, root, async () => new Response('missing', { status: 404 })), /HTTP 404/);
+  const report = errors.join('\n');
+  assert.match(report, /build tool package unavailable: tool\.zip/);
+  assert.match(report, new RegExp(`Expected SHA-256: ${tool.sha256}`));
+  assert.match(report, /HTTP status: 404/);
+  assert.match(report, new RegExp(upstream.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+  assert.match(report, /--upload-file/);
+  await assert.rejects(readFile(path), { code: 'ENOENT' });
+});
+
+test('bytes that do not match the pin are reported as served, and never written', async (t) => {
+  const { root, path } = await fixture(t);
+  const other = Buffer.from('different bytes');
+  const errors = [];
+  const original = console.error;
+  console.error = (...args) => errors.push(args.join(' '));
+  t.after(() => { console.error = original; });
+  await assert.rejects(prepareArchive(tool, root, async () => new Response(other)), /checksum mismatch/);
+  const report = errors.join('\n');
+  assert.match(report, new RegExp(`Served SHA-256: ${createHash('sha256').update(other).digest('hex')}`));
+  assert.match(report, new RegExp(`Expected SHA-256: ${tool.sha256}`));
+  await assert.rejects(readFile(path), { code: 'ENOENT' });
+});
