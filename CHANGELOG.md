@@ -8,6 +8,14 @@ its [GitHub Release](https://github.com/Einsia/agent-git/releases), and the
 
 ## [Unreleased]
 
+## [0.2.82] - 2026-12-11
+
+### Fixed
+
+- When `agit push` checks the destination branches over HTTP, it reports progress
+  on slow reads and allows longer pauses as more data arrives. A stalled read
+  still fails with a message that distinguishes inactivity from a network timeout.
+
 ## [0.2.81] - 2026-12-10
 
 ### Fixed
