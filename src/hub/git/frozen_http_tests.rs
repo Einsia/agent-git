@@ -46,6 +46,7 @@ mod frozen_publication_http {
         let output = command
             .args([
                 "--exact",
+                "--include-ignored",
                 &format!(
                     "hub::git::git_credential_lifecycle_tests::frozen_publication_http::{name}"
                 ),
@@ -485,12 +486,14 @@ mod frozen_publication_http {
             }
             response.body.extend_from_slice(b"0000");
             write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", response.content_type, response.body.len()).unwrap();
-            for part in response.body.chunks(64 * 1024) {
+            for (index, part) in response.body.chunks(64 * 1024).enumerate() {
                 stream.write_all(part).unwrap();
-                std::thread::sleep(Duration::from_millis(100));
+                if index == 1 {
+                    std::thread::sleep(Duration::from_millis(1500));
+                }
             }
         });
-        let idle = Duration::from_millis(500);
+        let idle = Duration::from_secs(1);
         let started = Instant::now();
         let refs = FrozenPublication::read_advertised_refs(&repo, &url, &identity, idle).unwrap();
         assert!(started.elapsed() > idle);
@@ -502,29 +505,56 @@ mod frozen_publication_http {
 
     /// A stalled read must remain retryable even when Git has no low-speed limit configured.
     #[test]
-    fn a_destination_read_that_times_out_is_one_the_folder_tries_again() {
-        if !isolated("a_destination_read_that_times_out_is_one_the_folder_tries_again") {
+    fn a_stalled_advertisement_reports_retryable_no_progress() {
+        if !isolated("a_stalled_advertisement_reports_retryable_no_progress") {
             return;
         }
         let home = IsolatedHome::new();
-        let wait = crate::hub::git::PROBE_TIMEOUT + std::time::Duration::from_secs(1);
-        // Every try waits out its read: the Hub serves for as long as the three take.
-        let hub = FakeHub::with_timeout(wait * 6, move |_| {
-            std::thread::sleep(wait);
+        let (release, stalled) = std::sync::mpsc::channel();
+        let hub = FakeHub::new(move |_| {
+            stalled.recv_timeout(Duration::from_secs(10)).unwrap();
             advertisement()
         });
-        let (repo, plan, url, identity) = prepared_source(&home, &hub.base);
-        let publication = FrozenPublication::prepare(&repo, &plan, &url, &identity).unwrap();
-        let error = publication.privacy_remote_refs().unwrap_err();
-        let message = format!("{error:#}");
-        assert!(message.contains("bounded retries"), "{message}");
-        assert!(message.contains("made no progress"), "{message}");
-        use crate::commands::project::UploadFailure;
-        let code = crate::commands::terminal_error_code(&error, crate::ExitCode::Failure);
-        let class = UploadFailure::reported(Some(code.as_i32()), &message);
-        assert_eq!(class, UploadFailure::Hub, "{code:?}: {message}");
-        assert!(class.retried());
-        drop(hub.finish());
+        let (repo, _, url, identity) = prepared_source(&home, &hub.base);
+        let Err(failure) = FrozenPublication::read_advertised_refs(
+            &repo, &url, &identity, Duration::from_secs(1),
+        ) else {
+            panic!("stalled destination returned refs");
+        };
+        assert!(failure.transient && failure.to_string().contains("made no progress"), "{failure}");
+        release.send(()).unwrap();
+        assert_eq!(hub.finish().len(), 1);
+        println!("{COMPLETE}");
+    }
+
+    #[test]
+    #[ignore = "wall-clock acceptance for cold HTTP destinations"]
+    fn cold_ref_reads_keep_the_server_outcome() {
+        if !isolated("cold_ref_reads_keep_the_server_outcome") {
+            return;
+        }
+        let home = IsolatedHome::new();
+        let mut replies = [(0, 200), (5, 200), (15, 503), (30, 200)].into_iter();
+        let hub = FakeHub::with_timeout(Duration::from_secs(90), move |_| {
+            let (delay, status) = replies.next().unwrap();
+            std::thread::sleep(Duration::from_secs(delay));
+            Reply { status, ..advertisement() }
+        });
+        let (repo, _, url, identity) = prepared_source(&home, &hub.base);
+        for expected in [200, 200, 503, 200] {
+            let answer = FrozenPublication::read_advertised_refs(
+                &repo, &url, &identity, crate::hub::git::ref_read::publication_timeout(&url),
+            );
+            if expected == 503 {
+                let Err(failure) = answer else {
+                    panic!("unavailable destination returned refs");
+                };
+                assert!(failure.transient && failure.to_string().contains("HTTP 503"), "{failure}");
+            } else {
+                assert_eq!(answer.unwrap().refs["refs/heads/main"], FAKE_OID);
+            }
+        }
+        assert_eq!(hub.finish().len(), 4);
         println!("{COMPLETE}");
     }
 

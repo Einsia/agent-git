@@ -99,6 +99,25 @@ pub(crate) fn server_checking() {
     });
 }
 
+pub(crate) fn ref_read_notice(incoming: u64, output: u64) {
+    if super::quiet() || crate::commands::json::is_capturing() {
+        return;
+    }
+    let message = if incoming > 0 {
+        format!("Reading destination refs: {incoming} HTTP bytes received")
+    } else if output > 0 {
+        format!("Reading destination refs: {output} bytes of Git output")
+    } else {
+        "Reading destination refs: waiting for the first response byte".into()
+    };
+    CURRENT.with(|current| match current.borrow().as_ref() {
+        Some(sender) => {
+            let _ = sender.send(Event::Notice(message));
+        }
+        None => eprintln!("{message}"),
+    });
+}
+
 impl Phase {
     pub(crate) fn detail(&self, detail: impl Into<String>) {
         if let Some(sender) = &self.sender {
