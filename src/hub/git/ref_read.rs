@@ -3,7 +3,8 @@
 use super::*;
 use std::io::{BufRead, BufReader};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
 #[derive(Debug, thiserror::Error)]
 #[error("{message}")]
@@ -47,6 +48,12 @@ impl Failure {
             return Self::new("Git destination rejected authentication", false);
         }
         let lower = stderr.to_ascii_lowercase();
+        if ["timed out", "timeout was reached", "operation too slow"]
+            .iter()
+            .any(|marker| lower.contains(marker))
+        {
+            return Self::new("Git destination read timed out", true);
+        }
         if lower.contains("repository") && lower.contains("not found") {
             return Self::new("Git repository was not found or is inaccessible", false);
         }
@@ -87,8 +94,19 @@ pub(super) fn publication_refs(
     args: &[&str],
     idle: std::time::Duration,
 ) -> std::result::Result<String, Failure> {
-    let http = url.starts_with("https://") || url.starts_with("http://");
-    capture_limited(dir, args, Some(transport), idle, http)
+    capture_limited(dir, args, Some(transport), idle, is_http(url))
+}
+
+fn is_http(url: &str) -> bool {
+    url.starts_with("https://") || url.starts_with("http://")
+}
+
+pub(super) fn publication_timeout(url: &str) -> Duration {
+    if is_http(url) {
+        PUBLICATION_REF_READ
+    } else {
+        PROBE_TIMEOUT
+    }
 }
 
 fn capture_limited(
@@ -139,33 +157,52 @@ fn capture_limited(
             let _ = child.wait();
             return Err(Failure::new("cannot capture Git transport output", false));
         };
-        let progress = Arc::new(AtomicBool::new(false));
+        let incoming = Arc::new(AtomicU64::new(0));
+        let output = Arc::new(AtomicU64::new(0));
         let (stdout, stderr) = if http_idle {
             (
-                drain(ProgressReader(stdout, progress.clone())),
-                drain_http(stderr, progress.clone()),
+                drain(ProgressReader(stdout, output.clone())),
+                drain_http(stderr, incoming.clone()),
             )
         } else {
             (drain(stdout), drain(stderr))
         };
-        let mut deadline = std::time::Instant::now() + timeout;
+        let mut previous = (0, 0);
+        let mut last_progress = Instant::now();
+        let mut next_notice = last_progress + Duration::from_secs(5);
         let status = loop {
-            if progress.swap(false, Ordering::Relaxed) {
-                deadline = std::time::Instant::now() + timeout;
-            }
             match child.try_wait() {
                 Ok(Some(status)) => break status,
-                Ok(None) if std::time::Instant::now() < deadline => {
-                    std::thread::sleep(std::time::Duration::from_millis(25))
-                }
                 Ok(None) => {
+                    let now = Instant::now();
+                    let budget = if http_idle {
+                        let received = (
+                            incoming.load(Ordering::Relaxed),
+                            output.load(Ordering::Relaxed),
+                        );
+                        if received != previous {
+                            last_progress = now;
+                            previous = received;
+                        }
+                        if now >= next_notice {
+                            crate::ui::publication::ref_read_notice(received.0, received.1);
+                            next_notice = now + Duration::from_secs(10);
+                        }
+                        idle_budget(timeout, received.0.max(received.1))
+                    } else {
+                        timeout
+                    };
+                    if now - last_progress < budget {
+                        std::thread::sleep(Duration::from_millis(25));
+                        continue;
+                    }
                     let _ = child.kill();
                     let _ = child.wait();
                     if http_idle {
                         return Err(Failure::new(
                             format!(
                                 "the Git destination read made no progress for {} s",
-                                timeout.as_secs_f64()
+                                budget.as_secs_f64()
                             ),
                             true,
                         ));
@@ -219,13 +256,18 @@ fn capture_limited(
     Err(Failure::diagnostic(&stderr))
 }
 
-struct ProgressReader<R>(R, Arc<AtomicBool>);
+fn idle_budget(base: Duration, bytes: u64) -> Duration {
+    base.saturating_add(Duration::from_secs(bytes / (64 * 1024)))
+        .min(Duration::from_secs(120))
+}
+
+struct ProgressReader<R>(R, Arc<AtomicU64>);
 
 impl<R: Read> Read for ProgressReader<R> {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
         let bytes = self.0.read(buf)?;
         if bytes > 0 {
-            self.1.store(true, Ordering::Relaxed);
+            self.1.fetch_add(bytes as u64, Ordering::Relaxed);
         }
         Ok(bytes)
     }
@@ -235,7 +277,7 @@ impl<R: Read> Read for ProgressReader<R> {
 /// Consume its receive events privately. Trace payloads must never enter diagnostic classification.
 fn drain_http(
     pipe: impl Read + Send + 'static,
-    progress: Arc<AtomicBool>,
+    progress: Arc<AtomicU64>,
 ) -> std::sync::mpsc::Receiver<Vec<u8>> {
     let (send, receive) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
@@ -243,8 +285,18 @@ fn drain_http(
         let mut line = Vec::new();
         let mut diagnostics = Vec::new();
         while let Ok(1..) = pipe.read_until(b'\n', &mut line) {
-            if line.starts_with(b"<= Recv data,") || line.starts_with(b"<= Recv header,") {
-                progress.store(true, Ordering::Relaxed);
+            if let Some(summary) = line
+                .strip_prefix(b"<= Recv data, ")
+                .or_else(|| line.strip_prefix(b"<= Recv header, "))
+            {
+                if let Some(bytes) = summary
+                    .split(|byte| *byte == b' ')
+                    .next()
+                    .and_then(|field| std::str::from_utf8(field).ok())
+                    .and_then(|field| field.parse::<u64>().ok())
+                {
+                    progress.fetch_add(bytes, Ordering::Relaxed);
+                }
             } else if ![b"<= ".as_slice(), b"=> ", b"== Info:"]
                 .iter()
                 .any(|prefix| line.starts_with(prefix))
@@ -256,4 +308,20 @@ fn drain_http(
         let _ = send.send(diagnostics);
     });
     receive
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn large_responses_earn_more_idle_time_but_cannot_disable_stall_detection() {
+        let cold = idle_budget(PUBLICATION_REF_READ, 0);
+        let growing = idle_budget(PUBLICATION_REF_READ, 1024 * 1024);
+        assert!(cold < growing && growing < idle_budget(PUBLICATION_REF_READ, u64::MAX));
+        assert_eq!(
+            idle_budget(PUBLICATION_REF_READ, u64::MAX),
+            Duration::from_secs(120)
+        );
+    }
 }

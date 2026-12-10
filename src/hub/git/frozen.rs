@@ -135,7 +135,7 @@ impl FrozenPublication {
         canonical_url: &str,
         identity: &RemoteIdentity,
     ) -> Option<RemoteRefs> {
-        Self::read_advertised_refs(repo, canonical_url, identity, super::PROBE_TIMEOUT).ok()
+        Self::read_advertised_refs(repo, canonical_url, identity, super::PUBLICATION_REF_READ).ok()
     }
 
     /// Read the complete advertisement while its HTTP transfer makes progress.
@@ -427,7 +427,7 @@ impl FrozenPublication {
             &self.url,
             &self.transport,
             &super::remote_ref_args(&self.url, true),
-            super::PROBE_TIMEOUT,
+            super::ref_read::publication_timeout(&self.url),
         )
         .ok()?;
         super::parse_remote_refs(&output)
@@ -1017,6 +1017,7 @@ impl FrozenPublication {
     }
 
     pub(super) fn privacy_remote_refs(&self) -> Result<BTreeMap<String, String>> {
+        let timeout = super::ref_read::publication_timeout(&self.url);
         let delays = [
             std::time::Duration::from_millis(250),
             std::time::Duration::from_secs(1),
@@ -1042,7 +1043,7 @@ impl FrozenPublication {
                 &self.url,
                 &self.transport,
                 &["ls-remote", "--refs", "--", &self.url],
-                super::PROBE_TIMEOUT,
+                timeout,
             ) {
                 Ok(output) => {
                     return crate::hub::privacy::publication::parse_refs(&output)
@@ -1056,7 +1057,7 @@ impl FrozenPublication {
                 Err(error) if error.transient => {
                     return Err(anyhow::Error::new(AdvertisementUnread::from_read(
                         error,
-                        super::PROBE_TIMEOUT,
+                        timeout,
                     ))
                     .context(
                         "cannot read the complete publication destination refs after bounded retries: temporary Hub or network failure",
