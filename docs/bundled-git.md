@@ -87,6 +87,20 @@ release does, including the check that the inventory matches MinGit's files.
 
 ## Verification
 
+The daily `git-runtime:pin-watch` checks upstream downloads, Alpine's package
+indexes and the GitLab package mirror. A moved version warns while the pinned
+bytes still download; a missing or mismatched copy fails the check. To recover,
+download the replacement for each affected architecture, verify its package
+metadata and recipe, refresh the lock, and check every pin again. On main,
+`git-runtime:mirror` adds content-addressed copies without overwriting old ones;
+the lock digest selects a new runtime-inputs Release. Verify both before relying
+on them. `scripts/git-runtime-data` holds vendored data, not the APK mirror.
+
+Run `python3 scripts/check-git-runtime-pins.py` to check upstream. To audit
+copies offline, store them as `<sha256>-<upstream filename>` (the runtime cache
+layout) and pass `--mirror-dir DIRECTORY`. This checks every download against
+the lock without falling back to the network; it cannot detect upstream moves.
+
 ```sh
 python3 -m unittest discover -s scripts -p test_git_runtime.py
 python3 scripts/smoke-git-runtime.py .cache/runtime-macos-arm64.tar.gz
