@@ -8,6 +8,13 @@ its [GitHub Release](https://github.com/Einsia/agent-git/releases), and the
 
 ## [Unreleased]
 
+## [0.2.83] - 2026-12-12
+
+### Fixed
+
+- The Git runtime bundled with the Linux x64 and ARM64 CLI now uses the
+  Alpine OpenSSL 3.5.10-r0 libraries for HTTPS connections.
+
 ## [0.2.82] - 2026-12-11
 
 ### Fixed
