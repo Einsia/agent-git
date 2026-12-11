@@ -45,7 +45,7 @@ dependencies = [
 
 [[package]]
 name = "agit"
-version = "0.2.82"
+version = "0.2.83"
 dependencies = [
  "aes-gcm",
  "agit-controller",
