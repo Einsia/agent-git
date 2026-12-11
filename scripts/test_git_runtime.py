@@ -292,12 +292,12 @@ class RuntimeArchiveTests(unittest.TestCase):
                 raise urllib.error.HTTPError(url, 404, "Not Found", {}, None)
             return b"tampered" if name == "changed" else bodies[name]
 
-        index = {"kept": "1-r0", "replaced": "2-r0", "changed": "1-r0"}
+        index = {"kept": "1-r0", "replaced": "2-r0", "changed": "1-r0", "gone": "2-r0"}
         failures, moved = pins.check(lock, fetch_bytes=fetch, read_index=lambda found: index)
         self.assertEqual(len(failures), 2)
         self.assertTrue(any("gone-1-r0.apk cannot be downloaded" in failure for failure in failures))
         self.assertTrue(any("changed-1-r0.apk no longer matches" in failure for failure in failures))
-        self.assertEqual(moved, [f"replaced 1-r0 -> 2-r0 ({directory})"])
+        self.assertCountEqual(moved, [f"{name} 1-r0 -> 2-r0 ({directory})" for name in ("gone", "replaced")])
 
     def test_pin_watch_fails_when_the_package_mirror_lost_a_pin_or_holds_other_bytes(self):
         """Every pin must be in the package mirror with its own bytes, or the scheduled check fails.

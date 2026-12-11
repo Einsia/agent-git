@@ -2,9 +2,8 @@
 """Report pinned runtime inputs that upstream or the package mirror no longer serves, and Alpine
 pins that upstream replaced.
 
-Every release build downloads the archives git-runtime-lock.json pins. Upstream can remove one at
-any time (Alpine replaces a package's revision and drops the old file), and the GitHub release
-build then fails on that download. This reads every pinned upstream URL, compares its bytes with
+Upstream can remove a pinned archive even when builds can still read a verified mirror copy.
+The scheduled check reads every pinned upstream URL, compares its bytes with
 the pin, and for the Alpine pins also reads the branch's package index to name the version
 upstream now carries. Inside a CI job it also reads the project's package mirror, which builds read
 before upstream: a pin the mirror lost or holds with other bytes sends every build back upstream,
@@ -12,12 +11,12 @@ and nothing would say so. It changes nothing: a moved Alpine version is reported
 by hand, never applied, and a lost mirror copy is restored by the git-runtime:mirror job.
 
 Exit status 1 when any pinned URL cannot be read or no longer matches its pin, or the package
-mirror lacks a pin or holds other bytes for it: the next release build would fail, or every build
-reads that pin from upstream again. Exit status 2 when every pin still downloads but upstream now
+mirror lacks a pin or holds other bytes for it. Exit status 2 when every pin still downloads but upstream now
 carries a newer version of an Alpine pin: the pinned file can disappear at any time, so the lock
 should move before it does. Exit status 0 when neither holds.
 """
 
+import argparse
 import hashlib
 import importlib.util
 import io
@@ -60,12 +59,10 @@ def check(lock, fetch_bytes=fetch, read_index=alpine_index):
     indexes = {}
     for pin in mirror.upstream_pins(lock):
         try:
-            digest = hashlib.sha256(fetch_bytes(pin["url"])).hexdigest()
+            if hashlib.sha256(fetch_bytes(pin["url"])).hexdigest() != pin["sha256"]:
+                failures.append(f"{pin['url']} no longer matches its pin {pin['sha256']}")
         except (OSError, ValueError) as error:
             failures.append(f"{pin['url']} cannot be downloaded: {error}")
-            continue
-        if digest != pin["sha256"]:
-            failures.append(f"{pin['url']} no longer matches its pin {pin['sha256']}")
         directory = ALPINE_PACKAGE.match(pin["url"])
         if directory and "name" in pin:
             directory = directory.group(1)
@@ -110,22 +107,34 @@ def mirror_reader(environ):
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--mirror-dir", type=Path,
+                        help="check local copies named <sha256>-<upstream filename> without network access")
+    args = parser.parse_args()
     lock = json.loads(Path(__file__).with_name("git-runtime-lock.json").read_text())
     pins = list(mirror.upstream_pins(lock))
     if not pins:
         print("FAILED: git-runtime-lock.json yields no upstream pins to check", file=sys.stderr)
         return 1
-    failures, moved = check(lock)
-    print(f"checked {len(pins)} pinned upstream files", flush=True)
-    read_mirror, unreadable = mirror_reader(os.environ)
-    if read_mirror:
-        failures += check_mirror(lock, read_mirror)
-        print(f"checked {len(pins)} package mirror copies", flush=True)
-    elif os.environ.get("CI"):
-        # A scheduled run that skipped the mirror would report it whole.
-        failures.append(f"the package mirror was not checked: {unreadable}")
+    if args.mirror_dir is not None:
+        def local_digest(pin):
+            path = args.mirror_dir / (pin["sha256"] + "-" + pin["url"].rsplit("/", 1)[-1])
+            return hashlib.sha256(path.read_bytes()).hexdigest()
+
+        failures = check_mirror(lock, local_digest)
+        moved = []
+        print(f"checked {len(pins)} local mirror copies", flush=True)
     else:
-        print(f"package mirror not checked outside CI: {unreadable}", flush=True)
+        failures, moved = check(lock)
+        print(f"checked {len(pins)} pinned upstream files", flush=True)
+        read_mirror, unreadable = mirror_reader(os.environ)
+        if read_mirror:
+            failures += check_mirror(lock, read_mirror)
+            print(f"checked {len(pins)} package mirror copies", flush=True)
+        elif os.environ.get("CI"):
+            failures.append(f"the package mirror was not checked: {unreadable}")
+        else:
+            print(f"package mirror not checked outside CI: {unreadable}", flush=True)
     for line in moved:
         print("UPSTREAM MOVED: " + line, flush=True)
     for line in failures:
