@@ -186,10 +186,12 @@ pub(crate) fn enable(
     let codex = crate::adapter::get("codex").is_ok_and(|adapter| adapter.available())
         && crate::commands::setup::codex_hooks_enabled();
     let pi = crate::adapter::get("pi").is_ok_and(|adapter| adapter.available());
-    if !claude && !codex && !pi {
+    let antigravity_ide = crate::adapter::antigravity_ide::any_root_exists()
+        && crate::commands::setup::runtime_hooks_installed("antigravity-ide");
+    if !claude && !codex && !pi && !antigravity_ide {
         return Err(Refusal::new(
             "no agent on this computer can upload its sessions by itself",
-            "install Claude Code, Pi, or Codex with its hooks feature enabled, then run this again",
+            "install Claude Code, Pi, Codex with its hooks feature enabled, or set up Antigravity IDE hooks (`agit setup --runtime antigravity-ide`), then run this again",
             ExitCode::Precondition,
         )
         .into());
@@ -761,6 +763,19 @@ fn runtimes(root: &Path) -> Vec<(&'static str, RuntimeState)> {
             } else {
                 RuntimeState::Inactive(
                     "nothing is saved yet: agit's Pi extension isn't installed; to add it: `agit setup --runtime pi --hooks`".into(),
+                )
+            },
+        ));
+    }
+    if crate::adapter::antigravity_ide::any_root_exists() {
+        let installed = crate::commands::setup::runtime_hooks_installed("antigravity-ide");
+        runtimes.push((
+            "antigravity-ide",
+            if installed {
+                RuntimeState::Automatic
+            } else {
+                RuntimeState::Inactive(
+                    "nothing is saved yet: agit's Antigravity hooks aren't installed; to add them: `agit setup --runtime antigravity-ide --hooks`".into(),
                 )
             },
         ));

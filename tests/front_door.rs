@@ -911,6 +911,64 @@ fn nothing_is_created_for_a_folder_no_agent_here_uploads_from() {
     assert!(lab.created().is_empty(), "nothing is created on the Hub");
 }
 
+/// On a machine carrying only Antigravity IDE/2.0 (no Claude Code, Codex, or Pi on PATH), enabling
+/// a new folder is refused before hooks are installed and succeeds once Antigravity hooks are set
+/// up. An enablement check that ignores Antigravity IDE leaves those machines unable to turn on a
+/// folder without installing an unrelated runtime.
+#[cfg(unix)]
+#[test]
+fn antigravity_ide_alone_enables_a_new_folder_only_after_hooks_are_installed() {
+    let lab = Lab::new();
+    let dir = lab.folder("solo", false);
+    std::fs::create_dir_all(lab.home.join(".gemini/antigravity")).unwrap();
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_agit"))
+            .args(args)
+            .current_dir(&dir)
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .env("HOME", &lab.home)
+            .env("AGIT_HOME", &lab.agit_home)
+            .env("AGIT_HUB_URL", &lab.hub)
+            .env("AGIT_TELEMETRY_DISABLED", "1")
+            .env("AGIT_SKIP_SETUP", "1")
+            .env("AGIT_YES", "1")
+            .env("CLAUDE_CONFIG_DIR", lab.home.join(".claude"))
+            .env("CODEX_HOME", lab.home.join(".codex"))
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .output()
+            .unwrap()
+    };
+
+    let before = run(&["on"]);
+    let before_stderr = String::from_utf8_lossy(&before.stderr);
+    assert_eq!(before.status.code(), Some(4), "{before_stderr}");
+    assert!(
+        before_stderr.contains("no agent on this computer can upload its sessions by itself"),
+        "{before_stderr}"
+    );
+    assert!(lab.created().is_empty(), "nothing is created before hooks");
+
+    let setup = run(&["setup", "--runtime", "antigravity-ide", "--hooks"]);
+    assert!(
+        setup.status.success(),
+        "setup failed: {}",
+        String::from_utf8_lossy(&setup.stderr)
+    );
+
+    let after = run(&["on"]);
+    let after_stderr = String::from_utf8_lossy(&after.stderr);
+    assert!(
+        !after_stderr.contains("no agent on this computer can upload its sessions by itself"),
+        "agit on must not refuse once Antigravity IDE hooks are installed: {after_stderr}"
+    );
+    assert_eq!(
+        lab.created(),
+        [("me".to_string(), "solo-sessions".to_string())],
+        "enabling with Antigravity IDE creates the Hub repository: {after_stderr}"
+    );
+}
+
 #[test]
 fn a_command_that_needs_an_account_starts_the_sign_in() {
     let lab = Lab::signed_out();

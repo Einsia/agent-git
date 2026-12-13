@@ -10,6 +10,10 @@ For Antigravity CLI (`agy`), the `runtime antigravity-cli` row reports whether
 native conversation. On another device, [resume](resume.md) uses saved context
 in a new agy conversation instead. This row does not verify an upload.
 
+For Antigravity IDE and Antigravity 2.0 (`antigravity-ide`), the runtime row is
+`read-only` (`ImportOnly`) and covers transcripts under
+`~/.gemini/antigravity-ide/` and `~/.gemini/antigravity/`.
+
 ## Synopsis
 
 ```bash

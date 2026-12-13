@@ -40,7 +40,30 @@ pub const ENV_SESSIONS: &[(&str, &str)] = &[
     ("CODEX_THREAD_ID", "codex"),
     ("OPENCODE_SESSION_ID", "opencode"),
     ("PI_SESSION_ID", "pi"),
+    ("ANTIGRAVITY_CONVERSATION_ID", "antigravity-ide"),
 ];
+
+/// Map a shared environment variable to its specific runtime when companion metadata narrows it.
+/// Antigravity CLI and IDE/2.0 share `ANTIGRAVITY_CONVERSATION_ID`; `ANTIGRAVITY_APP_DATA_DIR`
+/// disambiguates when pointing at the CLI root.
+fn resolve_env_runtime(variable: &'static str, default_runtime: &'static str) -> &'static str {
+    if variable == "ANTIGRAVITY_CONVERSATION_ID"
+        && let Ok(app_dir) = std::env::var("ANTIGRAVITY_APP_DATA_DIR")
+        && let Ok(cli_home) = crate::adapter::antigravity_cli::home()
+    {
+        let app_path = std::path::Path::new(&app_dir);
+        if app_path == cli_home
+            || app_path
+                .canonicalize()
+                .ok()
+                .zip(cli_home.canonicalize().ok())
+                .is_some_and(|(a, b)| a == b)
+        {
+            return "antigravity-cli";
+        }
+    }
+    default_runtime
+}
 
 /// `<runtime>:<native id>` of the conversation a Claude Code session environment file belongs
 /// to, written by the SessionStart hook only into the file of that exact session.
@@ -112,10 +135,11 @@ pub struct Named {
 pub fn named() -> Vec<Named> {
     use crate::adapter::native_snapshot::{self, Limits, Unavailable};
     let mut named: Vec<Named> = Vec::new();
-    for &(variable, runtime) in ENV_SESSIONS {
+    for &(variable, default_runtime) in ENV_SESSIONS {
         let Ok(session_id) = std::env::var(variable) else {
             continue;
         };
+        let runtime = resolve_env_runtime(variable, default_runtime);
         if session_id.trim().is_empty()
             || named
                 .iter()
@@ -146,10 +170,11 @@ pub fn named() -> Vec<Named> {
 pub fn current() -> Option<Current> {
     let store = Store::open().ok().flatten();
 
-    for &(env, runtime) in ENV_SESSIONS {
+    for &(env, default_runtime) in ENV_SESSIONS {
         let Ok(session_id) = std::env::var(env) else {
             continue;
         };
+        let runtime = resolve_env_runtime(env, default_runtime);
         if session_id.trim().is_empty() {
             continue;
         }
@@ -287,5 +312,75 @@ mod tests {
         );
         assert!(decode_env("no-slash@x").is_none());
         assert!(decode_env("a/b@").is_none());
+    }
+
+    /// `ANTIGRAVITY_CONVERSATION_ID` identifies the current Antigravity IDE/2.0 conversation only
+    /// when its transcript exists on disk, and switches to `antigravity-cli` when
+    /// `ANTIGRAVITY_APP_DATA_DIR` points at the CLI root. A stale variable with no transcript
+    /// resolves to `None`.
+    #[test]
+    fn antigravity_conversation_id_routes_by_app_data_dir_and_requires_transcript() {
+        const CHILD: &str = "AGIT_ANTIGRAVITY_SESSION_TEST_CHILD";
+        if std::env::var_os(CHILD).is_some() {
+            println!("ANSWER={:?}", this_conversation());
+            return;
+        }
+        const IDE_ID: &str = "aaaaaaaa-1111-4111-8111-111111111111";
+        const CLI_ID: &str = "bbbbbbbb-2222-4222-8222-222222222222";
+        const GONE_ID: &str = "cccccccc-3333-4333-8333-333333333333";
+        let home = tempfile::tempdir().unwrap();
+        for (root, id) in [
+            (".gemini/antigravity", IDE_ID),
+            (".gemini/antigravity-cli", CLI_ID),
+        ] {
+            let path = home
+                .path()
+                .join(root)
+                .join("brain")
+                .join(id)
+                .join(".system_generated/logs/transcript.jsonl");
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, "").unwrap();
+        }
+        let ask = |vars: &[(&str, &str)]| {
+            let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+            command
+                .args([
+                    "--exact",
+                    "infra::runtime_session::tests::antigravity_conversation_id_routes_by_app_data_dir_and_requires_transcript",
+                    "--nocapture",
+                ])
+                .env(CHILD, "1")
+                .env("HOME", home.path())
+                .env_remove(FRONT_DOOR_SESSION)
+                .env_remove("ANTIGRAVITY_APP_DATA_DIR");
+            for (variable, _) in ENV_SESSIONS {
+                command.env_remove(variable);
+            }
+            command.envs(vars.iter().copied());
+            let output = command.output().unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+            stdout
+                .lines()
+                .find_map(|line| line.strip_prefix("ANSWER=").map(str::to_owned))
+                .unwrap_or_else(|| panic!("{stdout}"))
+        };
+        let app_dir = home.path().join(".gemini/antigravity");
+        let cli_dir = home.path().join(".gemini/antigravity-cli");
+        assert_eq!(
+            ask(&[
+                ("ANTIGRAVITY_CONVERSATION_ID", IDE_ID),
+                ("ANTIGRAVITY_APP_DATA_DIR", app_dir.to_str().unwrap()),
+            ]),
+            format!(r#"Some(("antigravity-ide", "{IDE_ID}"))"#)
+        );
+        assert_eq!(
+            ask(&[
+                ("ANTIGRAVITY_CONVERSATION_ID", CLI_ID),
+                ("ANTIGRAVITY_APP_DATA_DIR", cli_dir.to_str().unwrap()),
+            ]),
+            format!(r#"Some(("antigravity-cli", "{CLI_ID}"))"#)
+        );
+        assert_eq!(ask(&[("ANTIGRAVITY_CONVERSATION_ID", GONE_ID)]), "None");
     }
 }

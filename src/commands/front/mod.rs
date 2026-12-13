@@ -970,6 +970,7 @@ pub(crate) fn runtime_name(runtime: &str) -> &str {
         "codex" => "Codex",
         "opencode" => "OpenCode",
         "pi" => "Pi",
+        "antigravity-ide" => "Antigravity IDE",
         other => other,
     }
 }
@@ -982,7 +983,7 @@ fn short(id: &str) -> &str {
 /// when a turn ends, so its conversations go up later than the others', but they are the folder's
 /// all the same: a list that left them out would hide an OpenCode conversation, uploaded or not,
 /// from the person who has to name it to save it.
-const SAVED: &[&str] = &["claude-code", "codex", "opencode", "pi"];
+const SAVED: &[&str] = &["claude-code", "codex", "opencode", "pi", "antigravity-ide"];
 
 /// The conversations that ran in `root` or below it, except in a directory below that is set up
 /// on its own (those are that directory's), and in the git worktrees its policy covers, newest
@@ -1041,7 +1042,7 @@ pub(crate) fn held_sessions(root: &Path) -> Result<Vec<String>> {
         )
     };
     let mut held = std::collections::BTreeSet::new();
-    for runtime in ["claude-code", "codex", "antigravity-cli"] {
+    for runtime in ["claude-code", "codex", "antigravity-cli", "antigravity-ide"] {
         let adapter = adapter::get(runtime)?;
         for session in adapter.every_session().with_context(unreadable)? {
             let cwd = session
@@ -1166,25 +1167,26 @@ fn listed_where(
             }
         };
         for session in choices {
+            let link = store
+                .as_ref()
+                .and_then(|store| link::get(store, runtime, &session.id));
             let cwd = session
                 .cwd
                 .clone()
-                .or_else(|| crate::tui::screens::selector::recorded_cwd(&session.path));
+                .or_else(|| crate::tui::screens::selector::recorded_cwd(&session.path))
+                .or_else(|| link.as_ref().and_then(|lk| lk.cwd.clone()));
             let Some(cwd) = cwd.and_then(|p| PathBuf::from(p).canonicalize().ok()) else {
                 continue;
             };
             if !keep(&cwd, session.mtime) {
                 continue;
             }
-            let saved = store
-                .as_ref()
-                .and_then(|store| link::get(store, runtime, &session.id))
-                .and_then(|link| {
-                    Some((
-                        format!("{}/{}", link.owner.as_deref()?, link.agent.as_deref()?),
-                        link.branch?,
-                    ))
-                });
+            let saved = link.and_then(|link| {
+                Some((
+                    format!("{}/{}", link.owner.as_deref()?, link.agent.as_deref()?),
+                    link.branch?,
+                ))
+            });
             sessions.push(FolderSession {
                 runtime,
                 id: session.id,
@@ -1236,9 +1238,51 @@ fn in_a_gone_folder(query: &str) -> Option<(&'static str, String, String)> {
 
 /// One conversation `agit save` can find, wherever it ran.
 pub(crate) fn sessions_where_id(runtime: &str, id: &str) -> Result<Option<FolderSession>> {
-    Ok(sessions_where(SAVED, |_, _| true)?
+    if let Some(found) = sessions_where(SAVED, |_, _| true)?
         .into_iter()
-        .find(|s| s.runtime == runtime && s.id == id))
+        .find(|s| s.runtime == runtime && s.id == id)
+    {
+        return Ok(Some(found));
+    }
+    // An Antigravity IDE conversation without a summary index carries no on-disk cwd; when it is
+    // the active conversation named by this process's environment, fall back to the current folder.
+    if runtime == "antigravity-ide"
+        && crate::infra::runtime_session::this_conversation()
+            .is_some_and(|(rt, current_id)| rt == runtime && current_id == id)
+        && let Ok(adapter) = adapter::get(runtime)
+        && let Some(path) = adapter.resolve(id, None)
+        && let Ok(cwd) = std::env::current_dir()?.canonicalize()
+    {
+        let store = Store::open().ok().flatten();
+        let saved = store
+            .as_ref()
+            .and_then(|store| link::get(store, runtime, id))
+            .and_then(|link| {
+                Some((
+                    format!("{}/{}", link.owner.as_deref()?, link.agent.as_deref()?),
+                    link.branch?,
+                ))
+            });
+        let modified = path
+            .metadata()
+            .and_then(|m| m.modified())
+            .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+        let title = adapter
+            .all_session_choices()
+            .ok()
+            .and_then(|list| list.into_iter().find(|s| s.id == id))
+            .and_then(|s| s.title.or(s.gist));
+        return Ok(Some(FolderSession {
+            runtime: "antigravity-ide",
+            id: id.to_owned(),
+            path,
+            cwd,
+            modified,
+            title,
+            saved,
+        }));
+    }
+    Ok(None)
 }
 
 /// The one session of `here` that `query` names: an ID or the start of one, or words from its

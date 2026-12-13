@@ -38,9 +38,14 @@ agit setup --completions zsh
 ```
 
 For agy, setup installs the Skill and the `agentgit-cli` hook group in
-`~/.gemini/config/hooks.json`, not an MCP server. To disable the agy hooks,
-remove only that group, leaving other groups in place. See [on](on.md) for folder
-enrollment and [resume](resume.md) for local and cross-device continuation.
+`~/.gemini/config/hooks.json`, not an MCP server. For Antigravity IDE and
+Antigravity 2.0 (`--runtime antigravity-ide`), setup installs the Skill into
+`~/.gemini/config/skills/agit/`, shares the same `agentgit-cli` hook group in
+`~/.gemini/config/hooks.json` (routing each hook by its `transcriptPath` root),
+and registers the `agit` MCP server in `~/.gemini/config/mcp_config.json`. To
+disable the Antigravity hooks, remove only that group, leaving other groups in
+place. See [on](on.md) for folder enrollment and [resume](resume.md) for local
+and cross-device continuation.
 
 Run `agit doctor` after installation. Hooks may commit at Stop/turn boundaries. Full interactive setup also asks whether to push settled turns automatically; the default is off. Use `--auto-push` or `--auto-push=false` to set that user preference explicitly. Repositories without a local override inherit it.
 
@@ -121,6 +126,7 @@ The native Skill targets are:
 - Claude Code: `~/.claude/skills/agit/`
 - Codex: `$CODEX_HOME/skills/agit/` (default `~/.codex/skills/agit/`)
 - Antigravity CLI (`agy`): `~/.gemini/antigravity-cli/skills/agit/`
+- Antigravity IDE / Antigravity 2.0: `~/.gemini/config/skills/agit/`
 - OpenCode: `~/.config/opencode/skills/agit/`
 - Cursor: `~/.cursor/skills/agit/`
 
@@ -157,6 +163,7 @@ The global target directories are:
 | Claude Code | `~/.claude/skills/agit/` |
 | Codex | `$CODEX_HOME/skills/agit/` (default `~/.codex/skills/agit/`) |
 | Antigravity CLI (`agy`) | `~/.gemini/antigravity-cli/skills/agit/` |
+| Antigravity IDE / Antigravity 2.0 | `~/.gemini/config/skills/agit/` |
 | OpenCode | `~/.config/opencode/skills/agit/` |
 | Cursor | `~/.cursor/skills/agit/` |
 

@@ -72,6 +72,9 @@ pub(crate) fn recorded_cwd(path: &std::path::Path) -> Option<String> {
     if let Some(id) = super::antigravity_cli::path_id(path) {
         return super::antigravity_cli::recorded_workspace(id);
     }
+    if let Some((root, id)) = super::antigravity_ide::path_root_and_id(path) {
+        return super::antigravity_ide::recorded_workspace_at(&root, id);
+    }
     first_recorded(path, record_cwd)
 }
 

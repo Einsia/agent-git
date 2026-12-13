@@ -39,6 +39,7 @@ runtimes! {
     ("gemini-cli", "Gemini CLI", ["gemini"], super::gemini_cli::GeminiCli, Some(|| Ok(super::gemini_cli::home()?.join("skills/agit")))),
     ("pi", "Pi", [], super::pi::Pi, Some(|| Ok(super::pi::home()?.join("skills/agit")))),
     ("antigravity-cli", "Antigravity CLI", ["agy"], super::antigravity_cli::AntigravityCli, Some(|| user_skill(".gemini/antigravity-cli/skills/agit"))),
+    ("antigravity-ide", "Antigravity IDE", ["antigravity", "antigravity-app"], super::antigravity_ide::AntigravityIde, Some(|| user_skill(".gemini/config/skills/agit"))),
 }
 
 pub fn registration(runtime: &str) -> Option<&'static RuntimeRegistration> {

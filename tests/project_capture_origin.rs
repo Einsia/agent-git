@@ -485,3 +485,168 @@ fn agy_continues_the_original_tool_conversation_and_settles_the_resumed_turn_onc
     second.run(&["commit", &format!("me/qa@{branch}")]);
     assert_eq!(second.meta_at(branch)["turn"], 4);
 }
+
+/// An Antigravity IDE Stop settles into the enabled project both when no summary database exists
+/// and when the summary database records multiple workspace roots, while rejecting a Stop that
+/// names a directory outside the indexed workspace set. A wrong implementation that drops IDE
+/// workspace evidence before admission or accepts an unindexed wrong folder fails here.
+#[test]
+fn antigravity_ide_stop_captures_unindexed_and_multi_root_sessions_and_rejects_wrong_folder() {
+    let lab = Lab::new();
+    let other_work = lab.work.with_file_name("other-work");
+    let wrong_work = lab.work.with_file_name("wrong-work");
+    fs::create_dir_all(&other_work).unwrap();
+    fs::create_dir_all(&wrong_work).unwrap();
+
+    lab.run(&["init", "qa"]);
+    let repo = agit::domain::repo::Repo::open(lab.agit_home.join("repos/me/qa")).unwrap();
+    let identity = agit::hub::identity::RemoteIdentity::new(HUB, IMPORTED).unwrap();
+    agit::hub::identity::pin(&repo, &identity).unwrap();
+    let root = lab.work.canonicalize().unwrap();
+    let key = hex::encode(Sha256::digest(root.to_string_lossy().as_bytes()));
+    let projects = lab.agit_home.join("projects");
+    fs::create_dir_all(&projects).unwrap();
+    fs::write(
+        projects.join(format!("{}.json", &key[..24])),
+        serde_json::json!({
+            "root": root, "repository": "me/qa", "identity": identity, "account": "me",
+            "enabled": true, "auto_upload": true, "history": "none", "excluded": []
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let fixture = include_str!("fixtures/agy-1.5.20-resumed.jsonl");
+    let first_turn = fixture.lines().take(4).collect::<Vec<_>>().join("\n") + "\n";
+
+    // Unindexed Antigravity 2.0 session (no conversation_summaries.db).
+    let app_tx = lab
+        .home
+        .join(".gemini/antigravity/brain")
+        .join(CAPTURED)
+        .join(".system_generated/logs/transcript.jsonl");
+    fs::create_dir_all(app_tx.parent().unwrap()).unwrap();
+    fs::write(&app_tx, &first_turn).unwrap();
+    fs::write(app_tx.with_file_name("transcript_full.jsonl"), "full log").unwrap();
+
+    let run_stop = |payload: &serde_json::Value, cwd: &std::path::Path| {
+        let mut child = lab
+            .command()
+            .current_dir(cwd)
+            .env("AGIT_TEST_CAPTURE_SPAWN_FAIL", "1")
+            .args(["hooks", "settle", "--runtime", "antigravity"])
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        serde_json::to_writer(child.stdin.take().unwrap(), payload).unwrap();
+        assert!(child.wait().unwrap().success());
+        lab.run(&["project", "recover", "."]);
+    };
+
+    run_stop(
+        &serde_json::json!({
+            "hookEventName": "Stop",
+            "fullyIdle": true,
+            "conversationId": CAPTURED,
+            "transcriptPath": app_tx.with_file_name("transcript_full.jsonl"),
+            "workspacePaths": [&lab.work],
+            "cwd": &lab.work,
+        }),
+        &lab.work,
+    );
+    let status: serde_json::Value = serde_json::from_str(&lab.run(&["status", "--json"])).unwrap();
+    let unindexed_item = status["result"]["value"]["sessions"]["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["session_id"] == CAPTURED)
+        .unwrap_or_else(|| panic!("unindexed IDE session was not adopted: {status}"));
+    assert_eq!(unindexed_item["runtime"], "antigravity-ide");
+    let unindexed_branch = unindexed_item["branch"].as_str().unwrap();
+    assert_eq!(lab.meta_at(unindexed_branch)["turn"], 1);
+
+    // Multi-root indexed Antigravity IDE session.
+    let ide_root = lab.home.join(".gemini/antigravity-ide");
+    let ide_tx = ide_root
+        .join("brain")
+        .join(IMPORTED)
+        .join(".system_generated/logs/transcript.jsonl");
+    fs::create_dir_all(ide_tx.parent().unwrap()).unwrap();
+    fs::write(&ide_tx, &first_turn).unwrap();
+    fs::write(ide_tx.with_file_name("transcript_full.jsonl"), "full log").unwrap();
+    let db = rusqlite::Connection::open(ide_root.join("conversation_summaries.db")).unwrap();
+    db.execute_batch("CREATE TABLE conversation_summaries(conversation_id TEXT,workspace_uris TEXT,parent_conversation_id TEXT,title TEXT,last_modified_time TEXT)").unwrap();
+    db.execute(
+        "INSERT INTO conversation_summaries VALUES(?,?,'','','')",
+        [
+            IMPORTED,
+            &serde_json::json!([
+                url::Url::from_directory_path(&other_work).unwrap().as_str(),
+                url::Url::from_directory_path(&wrong_work).unwrap().as_str(),
+            ])
+            .to_string(),
+        ],
+    )
+    .unwrap();
+
+    // Even when targeting the enabled project folder, a Stop whose directory is outside the
+    // indexed workspace set must be refused.
+    run_stop(
+        &serde_json::json!({
+            "hookEventName": "Stop",
+            "fullyIdle": true,
+            "conversationId": IMPORTED,
+            "transcriptPath": ide_tx.with_file_name("transcript_full.jsonl"),
+            "workspacePaths": [&lab.work],
+            "cwd": &lab.work,
+        }),
+        &lab.work,
+    );
+    let after_wrong: serde_json::Value =
+        serde_json::from_str(&lab.run(&["status", "--json"])).unwrap();
+    assert!(
+        !after_wrong["result"]["value"]["sessions"]["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["session_id"] == IMPORTED),
+        "Stop for a directory outside indexed workspaces must not be adopted: {after_wrong}"
+    );
+
+    // Once the indexed workspace set includes the enabled folder alongside another root, a
+    // multi-root Stop whose cwd selects the enabled folder settles.
+    db.execute(
+        "UPDATE conversation_summaries SET workspace_uris=? WHERE conversation_id=?",
+        [
+            &serde_json::json!([
+                url::Url::from_directory_path(&other_work).unwrap().as_str(),
+                url::Url::from_directory_path(&lab.work).unwrap().as_str(),
+            ])
+            .to_string(),
+            IMPORTED,
+        ],
+    )
+    .unwrap();
+    run_stop(
+        &serde_json::json!({
+            "hookEventName": "Stop",
+            "fullyIdle": true,
+            "conversationId": IMPORTED,
+            "transcriptPath": ide_tx.with_file_name("transcript_full.jsonl"),
+            "workspacePaths": [&other_work, &lab.work],
+            "cwd": &lab.work,
+        }),
+        &lab.work,
+    );
+    let after_multi: serde_json::Value =
+        serde_json::from_str(&lab.run(&["status", "--json"])).unwrap();
+    let multi_item = after_multi["result"]["value"]["sessions"]["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["session_id"] == IMPORTED)
+        .unwrap_or_else(|| panic!("multi-root IDE session was not adopted: {after_multi}"));
+    assert_eq!(multi_item["runtime"], "antigravity-ide");
+    let multi_branch = multi_item["branch"].as_str().unwrap();
+    assert_eq!(lab.meta_at(multi_branch)["turn"], 1);
+}

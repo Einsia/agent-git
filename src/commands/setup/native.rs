@@ -32,10 +32,11 @@ fn agy_managed(group: &Value) -> bool {
         group[event].as_array().is_some_and(|hooks| {
             hooks.len() == 1
                 && hooks[0]["command"].as_str().is_some_and(|command| {
-                    super::is_our_hook(
-                        command,
-                        &super::hook_arguments(argv, Some("antigravity-cli")),
-                    )
+                    super::is_our_hook(command, &super::hook_arguments(argv, Some("antigravity")))
+                        || super::is_our_hook(
+                            command,
+                            &super::hook_arguments(argv, Some("antigravity-cli")),
+                        )
                 })
         })
     })
@@ -76,7 +77,7 @@ pub(super) fn agy(exe: &str, installed_only: bool) -> SetupReport {
         }
         let change = |doc: &mut Value| {
             for (event, argv) in super::HOOKS {
-                let command = super::hook_command(exe, argv, Some("antigravity-cli"));
+                let command = super::hook_command(exe, argv, Some("antigravity"));
                 if doc[AGY_GROUP][event].is_array() {
                     doc[AGY_GROUP][event][0]["command"] = json!(command);
                 } else {
@@ -96,7 +97,20 @@ pub(super) fn agy(exe: &str, installed_only: bool) -> SetupReport {
         }
         Ok(())
     })();
-    report("Antigravity CLI hooks", result)
+    report("Antigravity hooks", result)
+}
+
+/// Antigravity IDE and Antigravity 2.0 load global MCP servers from `~/.gemini/config/mcp_config.json`.
+pub(super) fn antigravity_mcp(exe: &str) -> SetupReport {
+    let Some(home) = crate::infra::config::user_home() else {
+        return SetupReport::failure();
+    };
+    super::upsert_json_mcp(
+        &home.join(".gemini/config/mcp_config.json"),
+        "mcpServers",
+        "agit",
+        json!({"command":exe,"args":["mcp"]}),
+    )
 }
 
 #[cfg(unix)]
@@ -606,5 +620,78 @@ mod tests {
         assert!(!pi_at(&path, "/a/agit").succeeded());
         assert!(!path.exists());
         assert_eq!(std::fs::read_to_string(&neighbour).unwrap(), theirs);
+    }
+
+    /// Antigravity setup upgrades existing `agentgit-cli` hook entries in place to the shared
+    /// `--runtime antigravity` command while leaving foreign hook groups intact, and registers the
+    /// `agit` MCP server in `~/.gemini/config/mcp_config.json` idempotently.
+    #[test]
+    fn antigravity_setup_upgrades_shared_hooks_and_registers_mcp() {
+        const CHILD: &str = "AGIT_ANTIGRAVITY_SETUP_TEST_CHILD";
+        if std::env::var_os(CHILD).is_some() {
+            let home = crate::infra::config::user_home().unwrap();
+            let hooks_path = home.join(".gemini/config/hooks.json");
+            let mcp_path = home.join(".gemini/config/mcp_config.json");
+            assert!(agy_installed());
+            assert!(agy("/usr/local/bin/agit", false).succeeded());
+            let hooks: Value =
+                serde_json::from_slice(&std::fs::read(&hooks_path).unwrap()).unwrap();
+            assert_eq!(hooks["other-hook"]["enabled"], false);
+            assert!(
+                hooks[AGY_GROUP]["SessionStart"][0]["command"]
+                    .as_str()
+                    .unwrap()
+                    .contains("--runtime antigravity")
+            );
+            assert!(
+                !hooks[AGY_GROUP]["SessionStart"][0]["command"]
+                    .as_str()
+                    .unwrap()
+                    .contains("--runtime antigravity-cli")
+            );
+            assert!(agy_installed());
+
+            assert!(antigravity_mcp("/usr/local/bin/agit").succeeded());
+            let mcp_first = std::fs::read(&mcp_path).unwrap();
+            assert!(antigravity_mcp("/usr/local/bin/agit").succeeded());
+            assert_eq!(mcp_first, std::fs::read(&mcp_path).unwrap());
+            let mcp: Value = serde_json::from_slice(&mcp_first).unwrap();
+            assert_eq!(mcp["mcpServers"]["agit"]["command"], "/usr/local/bin/agit");
+            assert_eq!(mcp["mcpServers"]["agit"]["args"], json!(["mcp"]));
+            return;
+        }
+
+        let home = tempfile::tempdir().unwrap();
+        let hooks_path = home.path().join(".gemini/config/hooks.json");
+        std::fs::create_dir_all(hooks_path.parent().unwrap()).unwrap();
+        std::fs::write(
+            &hooks_path,
+            serde_json::to_string_pretty(&json!({
+                "other-hook": { "enabled": false },
+                "agentgit-cli": {
+                    "SessionStart": [{ "type": "command", "command": "/old/agit hooks ingest --runtime antigravity-cli" }],
+                    "Stop": [{ "type": "command", "command": "/old/agit hooks settle --runtime antigravity-cli" }]
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "commands::setup::native::tests::antigravity_setup_upgrades_shared_hooks_and_registers_mcp",
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .env("HOME", home.path())
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "stdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
     }
 }

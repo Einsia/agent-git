@@ -230,6 +230,14 @@ fn runtime_folder(id: &str, skill: &Path) -> Option<PathBuf> {
         let projects = crate::adapter::claude_code::projects_dir().ok()?;
         return projects.parent().map(Path::to_path_buf);
     }
+    if id == "antigravity-ide" {
+        // Check the IDE and Antigravity 2.0 app data roots rather than `~/.gemini/config`, which
+        // is shared with Antigravity CLI and does not establish IDE presence on its own.
+        return crate::adapter::antigravity_ide::roots()
+            .ok()?
+            .into_iter()
+            .find(|dir| dir.symlink_metadata().is_ok_and(|meta| meta.is_dir()));
+    }
     skill.parent().and_then(Path::parent).map(Path::to_path_buf)
 }
 
@@ -440,6 +448,7 @@ fn integrations(runtime: &str, installed: bool) -> &'static str {
         "cursor" | "opencode" => "Skill, MCP",
         "pi" => "Skill, extension",
         "antigravity-cli" => "Skill, hooks",
+        "antigravity-ide" => "Skill, hooks, MCP",
         "hermes" if installed => "Skill, hooks, MCP",
         "openclaw" if installed => "Skill, hooks",
         _ => "Skill",

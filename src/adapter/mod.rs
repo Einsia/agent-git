@@ -24,7 +24,9 @@
 //! — "any compression or distillation loses the part that is hardest to rebuild, namely 'why not
 //! that way'" — is about exactly this.
 
+pub mod antigravity;
 pub mod antigravity_cli;
+pub mod antigravity_ide;
 pub mod claude_code;
 pub mod claude_desktop;
 pub mod codex;
@@ -1372,6 +1374,7 @@ mod tests {
                 Capability::LocalResume,
                 "antigravity-cli",
             ),
+            ("antigravity-ide", Capability::ImportOnly, "antigravity-cli"),
         ];
         let got: Vec<_> = all()
             .iter()
@@ -1410,7 +1413,15 @@ mod tests {
         );
         let mut rest: Vec<_> = non_default_targets().iter().map(|(id, _)| *id).collect();
         rest.sort();
-        assert_eq!(rest, ["antigravity-cli", "claude-desktop", "cursor"]);
+        assert_eq!(
+            rest,
+            [
+                "antigravity-cli",
+                "antigravity-ide",
+                "claude-desktop",
+                "cursor"
+            ]
+        );
         // The union == every registered adapter, none missing.
         assert_eq!(defaults.len() + rest.len(), all().len());
     }

@@ -210,3 +210,12 @@ To adopt a native conversation as an independent branch instead, use
 No capture script is needed. The same import command accepts existing text-only
 captures in `$AGIT_HOME/captures/antigravity-cli/`. See [resume](resume.md) for
 continuing on a second device or after a folder rename.
+
+### Antigravity IDE and Antigravity 2.0 (`antigravity-ide`)
+
+Run `agit setup --runtime antigravity-ide` to install the global Skill, shared
+`~/.gemini/config/hooks.json` entry, and `~/.gemini/config/mcp_config.json` MCP
+server. Conversations from `~/.gemini/antigravity-ide/` and
+`~/.gemini/antigravity/` are import-only and use the same step transcript format
+as Antigravity CLI. Adopt an existing conversation with:
+`agit import <full-id> --from antigravity-ide --independent --into owner/repo@branch`.

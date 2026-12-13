@@ -418,50 +418,14 @@ fn read_event(runtime: Option<&str>) -> Option<Event> {
 }
 
 fn event_from(runtime: Option<&str>, buf: &str) -> Option<Event> {
-    if runtime.and_then(|name| crate::adapter::normalize(name).ok()) == Some("antigravity-cli") {
-        let payload: serde_json::Value = serde_json::from_str(buf).ok()?;
-        let id = payload["conversationId"].as_str()?;
-        let path = std::path::Path::new(payload["transcriptPath"].as_str()?);
-        let stop = match payload.get("hookEventName") {
-            Some(name) if name == "Stop" => true,
-            Some(name) if name == "SessionStart" => false,
-            None => payload.get("executionNum").is_some(),
-            _ => return None,
-        };
-        if stop && payload["fullyIdle"] != true {
+    let normalized = runtime.and_then(|name| crate::adapter::normalize(name).ok());
+    if matches!(normalized, Some("antigravity-cli" | "antigravity-ide")) || runtime.is_none() {
+        if let Some(event) = antigravity_event_from(normalized, buf) {
+            return Some(event);
+        }
+        if matches!(normalized, Some("antigravity-cli" | "antigravity-ide")) {
             return None;
         }
-        let path = crate::adapter::antigravity_cli::hook_transcript(id, path, stop)?;
-        let cwd = match payload["workspacePaths"].as_array()?.as_slice() {
-            [workspace] => workspace.as_str()?,
-            [original, current] if stop => {
-                let original = std::path::Path::new(original.as_str()?);
-                let current = current.as_str()?;
-                let store = Store::open().ok()??;
-                let claim = link::get(&store, "antigravity-cli", id)?;
-                (super::stop_requests::indexed_agy_claim(&claim, original)
-                    && payload["cwd"].as_str().map(std::path::Path::new) == Some(original)
-                    && matches!(original.try_exists(), Ok(false))
-                    && std::path::Path::new(current).is_dir())
-                .then_some(current)?
-            }
-            _ => return None,
-        };
-        if !std::path::Path::new(cwd).is_absolute() {
-            return None;
-        }
-        return Some(Event {
-            session_id: id.to_owned(),
-            cwd: Some(cwd.to_owned()),
-            transcript_path: Some(path.to_str()?.to_owned()),
-            source: if stop { Source::Other } else { Source::Startup },
-            session_title: None,
-            hook_event_name: Some(if stop { "Stop" } else { "SessionStart" }.into()),
-            #[cfg(unix)]
-            permission_mode: None,
-            prompt_id: None,
-            shows_notice: false,
-        });
     }
     let mut event = parse_event(buf)?;
     match runtime.and_then(|runtime| crate::adapter::normalize(runtime).ok()) {
@@ -512,15 +476,108 @@ fn names_pi_session(event: &Event) -> bool {
 ///
 /// An explicit `--runtime` wins; otherwise the transcript path decides — it is a fact the payload
 /// carries itself, more reliable than every settings.json remembering to spell a flag right. When
+/// Decode a camelCase Antigravity hook payload and route by its verified transcript root.
+/// CLI, IDE, and Antigravity 2.0 share `~/.gemini/config/hooks.json`, so the transcript path
+/// decides which product adapter owns the session rather than the static hook command flag.
+fn antigravity_event_from(explicit: Option<&'static str>, buf: &str) -> Option<Event> {
+    let payload: serde_json::Value = serde_json::from_str(buf).ok()?;
+    let id = payload["conversationId"].as_str()?;
+    let reported = std::path::Path::new(payload["transcriptPath"].as_str()?);
+    let stop = match payload.get("hookEventName") {
+        Some(name) if name == "Stop" => true,
+        Some(name) if name == "SessionStart" => false,
+        None => payload.get("executionNum").is_some(),
+        _ => return None,
+    };
+    if stop && payload["fullyIdle"] != true {
+        return None;
+    }
+    let (surface, path) =
+        if let Some(path) = crate::adapter::antigravity_cli::hook_transcript(id, reported, stop) {
+            ("antigravity-cli", path)
+        } else {
+            let path = crate::adapter::antigravity_ide::hook_transcript(id, reported, stop)?;
+            ("antigravity-ide", path)
+        };
+    // When no explicit Antigravity runtime flag was passed, only accept genuine Antigravity paths.
+    let _ = explicit;
+    let workspaces = payload["workspacePaths"].as_array()?;
+    let cwd = match workspaces.as_slice() {
+        [workspace] => workspace.as_str()?,
+        [original, current] if stop && surface == "antigravity-cli" => {
+            let original = std::path::Path::new(original.as_str()?);
+            let current = current.as_str()?;
+            let store = Store::open().ok()??;
+            let claim = link::get(&store, "antigravity-cli", id)?;
+            (super::stop_requests::indexed_agy_claim(&claim, original)
+                && payload["cwd"].as_str().map(std::path::Path::new) == Some(original)
+                && matches!(original.try_exists(), Ok(false))
+                && std::path::Path::new(current).is_dir())
+            .then_some(current)?
+        }
+        many if many.len() > 1 && surface == "antigravity-ide" => {
+            let reported_cwd = payload["cwd"].as_str()?;
+            let reported_path = std::path::Path::new(reported_cwd);
+            if !reported_path.is_absolute() {
+                return None;
+            }
+            let mut matched = None;
+            for entry in many {
+                let candidate = entry.as_str()?;
+                let candidate_path = std::path::Path::new(candidate);
+                if candidate_path.is_absolute() && reported_path.starts_with(candidate_path) {
+                    if matched.is_some() {
+                        return None;
+                    }
+                    matched = Some(candidate);
+                }
+            }
+            matched?
+        }
+        _ => return None,
+    };
+    if !std::path::Path::new(cwd).is_absolute() {
+        return None;
+    }
+    Some(Event {
+        session_id: id.to_owned(),
+        cwd: Some(cwd.to_owned()),
+        transcript_path: Some(path.to_str()?.to_owned()),
+        source: if stop { Source::Other } else { Source::Startup },
+        session_title: None,
+        hook_event_name: Some(if stop { "Stop" } else { "SessionStart" }.into()),
+        #[cfg(unix)]
+        permission_mode: None,
+        prompt_id: None,
+        shows_notice: false,
+    })
+}
+
 /// nothing answers, treat it as claude-code: it is what installs that hook into a settings.json.
 fn runtime_of(explicit: Option<&str>, transcript_path: Option<&str>) -> &'static str {
-    if let Some(r) = explicit
-        && let Ok(n) = crate::adapter::normalize(r)
+    let normalized = explicit.and_then(|r| crate::adapter::normalize(r).ok());
+    if (normalized.is_none() || matches!(normalized, Some("antigravity-cli" | "antigravity-ide")))
+        && let Some(path) = transcript_path
     {
+        let p = std::path::Path::new(path);
+        if crate::adapter::antigravity_cli::path_id(p).is_some() {
+            return "antigravity-cli";
+        }
+        if crate::adapter::antigravity_ide::path_id(p).is_some() {
+            return "antigravity-ide";
+        }
+    }
+    if let Some(n) = normalized {
         return n;
     }
     match transcript_path {
         Some(p) if p.contains("/.codex/") => "codex",
+        Some(p) if p.contains("/.gemini/antigravity-cli/") => "antigravity-cli",
+        Some(p)
+            if p.contains("/.gemini/antigravity-ide/") || p.contains("/.gemini/antigravity/") =>
+        {
+            "antigravity-ide"
+        }
         Some(p) if p.contains("/.gemini/") => "gemini-cli",
         Some(p) if p.contains("/.claude/") => "claude-code",
         _ => "claude-code",
@@ -556,6 +613,26 @@ fn session_origin(ev: &Event) -> Option<String> {
             .canonicalize()
             .ok()?;
         return (std::path::Path::new(&indexed).canonicalize().ok()? == cwd).then_some(indexed);
+    }
+    if let Some((root, id)) = ev.transcript_path.as_deref().and_then(|path| {
+        crate::adapter::antigravity_ide::path_root_and_id(std::path::Path::new(path))
+    }) {
+        let cwd = ev.cwd.as_deref()?;
+        let cwd_path = std::path::Path::new(cwd);
+        if !cwd_path.is_absolute() {
+            return None;
+        }
+        return match crate::adapter::antigravity_ide::workspace_lookup_at(&root, id) {
+            crate::adapter::antigravity::WorkspaceLookup::Indexed(workspaces) => {
+                let cwd_canon = cwd_path.canonicalize().ok()?;
+                workspaces
+                    .iter()
+                    .any(|w| w.is_absolute() && w.canonicalize().ok().as_ref() == Some(&cwd_canon))
+                    .then(|| cwd.to_owned())
+            }
+            crate::adapter::antigravity::WorkspaceLookup::ChildSession => None,
+            crate::adapter::antigravity::WorkspaceLookup::Unindexed => Some(cwd.to_owned()),
+        };
     }
     match ev.transcript_path.as_deref() {
         Some(path) => crate::tui::screens::selector::recorded_cwd(std::path::Path::new(path))
@@ -1632,7 +1709,7 @@ fn settle_inner(runtime: Option<&str>, await_reply: bool) -> crate::Result<()> {
     if failure.is_none() && unseen.is_none() {
         let settled = settle_event(runtime, await_reply, payload.as_deref(), ev, rt);
         if !await_reply && let Some(line) = capture_recovery_line(rt, &settled) {
-            if rt == "antigravity-cli" {
+            if matches!(rt, "antigravity-cli" | "antigravity-ide") {
                 eprintln!("{line}");
             } else {
                 println!("{}", serde_json::json!({ "systemMessage": line }));
@@ -1650,10 +1727,14 @@ fn settle_inner(runtime: Option<&str>, await_reply: bool) -> crate::Result<()> {
         .flatten()
         .collect();
     if !lines.is_empty() {
-        println!(
-            "{}",
-            serde_json::json!({ "systemMessage": lines.join("\n") })
-        );
+        if matches!(rt, "antigravity-cli" | "antigravity-ide") {
+            eprintln!("{}", lines.join("\n"));
+        } else {
+            println!(
+                "{}",
+                serde_json::json!({ "systemMessage": lines.join("\n") })
+            );
+        }
     }
     if let Some((session, cwd, shown)) = unseen
         && !matches!(&settled, Ok(StopDisposition::Queued))
@@ -1732,7 +1813,7 @@ fn prepare_stop(
         };
         if matches!(
             rt,
-            "claude-code" | "codex" | "opencode" | "pi" | "antigravity-cli"
+            "claude-code" | "codex" | "opencode" | "pi" | "antigravity-cli" | "antigravity-ide"
         ) && super::project::has_governing_project(std::path::Path::new(&origin))?
         {
             return Ok(StopPreparation::ProjectWorker);
@@ -2892,5 +2973,116 @@ mod tests {
             .output()
             .unwrap();
         assert_eq!(String::from_utf8_lossy(&out.stdout), "me/re'po@bra nch");
+    }
+
+    /// The shared `~/.gemini/config/hooks.json` command routes both CLI and IDE/2.0 payloads by
+    /// their verified `transcriptPath` root regardless of whether the flag says `antigravity` or
+    /// `antigravity-cli`, and disambiguates multi-root IDE workspaces via `cwd` while failing
+    /// closed on paths outside Antigravity roots or unmatched multi-root `cwd`.
+    #[test]
+    fn antigravity_hooks_route_by_transcript_root_and_disambiguate_ide_workspaces() {
+        const CHILD: &str = "AGIT_ANTIGRAVITY_HOOKS_TEST_CHILD";
+        if std::env::var_os(CHILD).is_some() {
+            const CLI_ID: &str = "11111111-1111-4111-8111-111111111111";
+            const IDE_ID: &str = "22222222-2222-4222-8222-222222222222";
+            let home = crate::infra::config::user_home().unwrap();
+            let cli_tx = home
+                .join(".gemini/antigravity-cli/brain")
+                .join(CLI_ID)
+                .join(".system_generated/logs/transcript.jsonl");
+            let ide_tx = home
+                .join(".gemini/antigravity/brain")
+                .join(IDE_ID)
+                .join(".system_generated/logs/transcript.jsonl");
+
+            let cli_payload = serde_json::json!({
+                "hookEventName": "Stop",
+                "fullyIdle": true,
+                "conversationId": CLI_ID,
+                "transcriptPath": cli_tx,
+                "workspacePaths": ["/ws/a"]
+            })
+            .to_string();
+            let cli_ev = super::event_from(Some("antigravity"), &cli_payload).unwrap();
+            assert_eq!(
+                super::runtime_of(Some("antigravity"), cli_ev.transcript_path.as_deref()),
+                "antigravity-cli"
+            );
+
+            let ide_payload = serde_json::json!({
+                "hookEventName": "Stop",
+                "fullyIdle": true,
+                "conversationId": IDE_ID,
+                "transcriptPath": ide_tx,
+                "workspacePaths": ["/ws/a", "/ws/b"],
+                "cwd": "/ws/b/sub"
+            })
+            .to_string();
+            let ide_ev = super::event_from(Some("antigravity-cli"), &ide_payload).unwrap();
+            assert_eq!(
+                super::runtime_of(Some("antigravity-cli"), ide_ev.transcript_path.as_deref()),
+                "antigravity-ide"
+            );
+            assert_eq!(ide_ev.cwd.as_deref(), Some("/ws/b"));
+
+            let unmatched_ide = serde_json::json!({
+                "hookEventName": "Stop",
+                "fullyIdle": true,
+                "conversationId": IDE_ID,
+                "transcriptPath": ide_tx,
+                "workspacePaths": ["/ws/a", "/ws/b"],
+                "cwd": "/ws/outside"
+            })
+            .to_string();
+            assert!(super::event_from(Some("antigravity"), &unmatched_ide).is_none());
+
+            let escaped = serde_json::json!({
+                "hookEventName": "Stop",
+                "fullyIdle": true,
+                "conversationId": IDE_ID,
+                "transcriptPath": "/tmp/elsewhere/transcript.jsonl",
+                "workspacePaths": ["/ws/a"]
+            })
+            .to_string();
+            assert!(super::event_from(Some("antigravity"), &escaped).is_none());
+            return;
+        }
+
+        let home = tempfile::tempdir().unwrap();
+        for (root, id) in [
+            (
+                ".gemini/antigravity-cli",
+                "11111111-1111-4111-8111-111111111111",
+            ),
+            (
+                ".gemini/antigravity",
+                "22222222-2222-4222-8222-222222222222",
+            ),
+        ] {
+            let path = home
+                .path()
+                .join(root)
+                .join("brain")
+                .join(id)
+                .join(".system_generated/logs/transcript.jsonl");
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, "").unwrap();
+        }
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "commands::hooks::tests::antigravity_hooks_route_by_transcript_root_and_disambiguate_ide_workspaces",
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .env("HOME", home.path())
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "stdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
     }
 }

@@ -1150,7 +1150,13 @@ fn candidates(project: &Project) -> Result<Vec<Candidate>> {
     let mut result = Vec::new();
     let mut seen = BTreeSet::new();
     let worktrees = crate::domain::worktree::of(&project.root);
-    for runtime in ["codex", "claude-code", "pi", "antigravity-cli"] {
+    for runtime in [
+        "codex",
+        "claude-code",
+        "pi",
+        "antigravity-cli",
+        "antigravity-ide",
+    ] {
         let adapter = adapter::get(runtime)?;
         for session in adapter.all_session_choices()? {
             let cwd = session
@@ -3441,7 +3447,7 @@ pub(crate) fn earlier_count(root: &Path) -> usize {
 /// saves it would leave it unsaved.
 fn captured_runtime(runtime: &str, session: &str) -> bool {
     match runtime {
-        "codex" | "claude-code" | "antigravity-cli" => true,
+        "codex" | "claude-code" | "antigravity-cli" | "antigravity-ide" => true,
         "opencode" => opencode_capture_allowed(session),
         "pi" => pi_capture_allowed(session),
         _ => false,
@@ -3476,7 +3482,7 @@ fn capture_inner(
     };
     if !matches!(
         runtime,
-        "codex" | "claude-code" | "opencode" | "pi" | "antigravity-cli"
+        "codex" | "claude-code" | "opencode" | "pi" | "antigravity-cli" | "antigravity-ide"
     ) {
         return Ok(StopCapture::Unhandled);
     }
@@ -7289,12 +7295,13 @@ fn listed() -> Result<(Vec<Listed>, Vec<Unreadable>)> {
 /// could not be listed.
 fn assign_sessions(folders: &mut [Listed]) -> Result<Vec<Unreadable>> {
     let mut unreadable = Vec::new();
-    for runtime in ["claude-code", "codex", "antigravity-cli"] {
+    for runtime in ["claude-code", "codex", "antigravity-cli", "antigravity-ide"] {
         let Ok(sessions) = adapter::get(runtime)?.all_session_choices() else {
             unreadable.push(Unreadable {
                 what: match runtime {
                     "codex" => "Codex conversations",
                     "antigravity-cli" => "Antigravity CLI conversations",
+                    "antigravity-ide" => "Antigravity IDE conversations",
                     _ => "Claude Code conversations",
                 },
                 path: None,
