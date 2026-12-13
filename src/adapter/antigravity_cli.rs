@@ -1,10 +1,10 @@
+use super::antigravity;
 use super::{
-    Adapter, Capability, Event, EventKind, Installed, RecordClass, Session, SessionRef, ToolDetail,
+    Adapter, Capability, Event, EventKind, Installed, RecordClass, Session, SessionRef,
     ToolDetails, native_snapshot,
 };
 use crate::Result;
 use anyhow::{Context, bail, ensure};
-use rusqlite::{Connection, OpenFlags};
 use serde::Deserialize;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
@@ -23,10 +23,6 @@ struct TextTurn {
     reply: String,
 }
 
-fn canonical_id(id: &str) -> bool {
-    uuid::Uuid::parse_str(id).is_ok_and(|parsed| parsed.to_string() == id)
-}
-
 pub(crate) fn home() -> Result<PathBuf> {
     Ok(crate::infra::config::user_home()
         .context("the user home is not set")?
@@ -34,46 +30,20 @@ pub(crate) fn home() -> Result<PathBuf> {
 }
 
 pub(crate) fn transcript_path(id: &str) -> Option<PathBuf> {
-    canonical_id(id).then_some(())?;
-    Some(
-        home()
-            .ok()?
-            .join("brain")
-            .join(id)
-            .join(".system_generated/logs/transcript.jsonl"),
-    )
+    antigravity::transcript_path_in(&home().ok()?, id)
 }
 
 fn checked_file(path: &Path) -> bool {
-    path.is_file()
-        && home().is_ok_and(|root| {
-            root.canonicalize()
-                .ok()
-                .zip(path.strip_prefix(&root).ok())
-                .is_some_and(|(root, relative)| {
-                    path.canonicalize().ok().as_ref() == Some(&root.join(relative))
-                })
-        })
+    home().is_ok_and(|root| antigravity::checked_file_in(&root, path))
 }
 
 pub(crate) fn path_id(path: &Path) -> Option<&str> {
-    let id = path.ancestors().nth(3)?.file_name()?.to_str()?;
-    let expected = transcript_path(id)?;
-    (path == expected
-        || (checked_file(&expected) && expected.canonicalize().ok().as_deref() == Some(path)))
-    .then_some(id)
+    antigravity::path_id_in(&home().ok()?, path)
 }
 
 #[cfg(any(feature = "cli", feature = "rc"))]
 pub(crate) fn hook_transcript(id: &str, reported: &Path, stop: bool) -> Option<PathBuf> {
-    let filtered = transcript_path(id)?;
-    if reported != filtered && reported != filtered.with_file_name("transcript_full.jsonl") {
-        return None;
-    }
-    if stop && !(checked_file(reported) && checked_file(&filtered)) {
-        return None;
-    }
-    Some(filtered)
+    antigravity::hook_transcript_in(&home().ok()?, id, reported, stop)
 }
 
 #[cfg(feature = "cli")]
@@ -100,106 +70,30 @@ pub(crate) fn fresh_handoff(id: &str) -> Result<bool> {
     )
 }
 
-fn index() -> Result<Option<Connection>> {
-    let path = home()?.join("conversation_summaries.db");
-    if !path.try_exists()? {
-        return Ok(None);
-    }
-    ensure!(
-        checked_file(&path),
-        "invalid Antigravity CLI summary index path"
-    );
-    Ok(Some(Connection::open_with_flags(
-        path,
-        OpenFlags::SQLITE_OPEN_READ_ONLY,
-    )?))
-}
-
-fn workspace(uris: &str) -> Option<PathBuf> {
-    let uris: Vec<String> = serde_json::from_str(uris).ok()?;
-    let [uri] = uris.as_slice() else { return None };
-    url::Url::parse(uri).ok()?.to_file_path().ok()
-}
-
 pub(crate) fn recorded_workspace(id: &str) -> Option<String> {
-    let db = index().ok()??;
-    let uris: String = db.query_row("SELECT workspace_uris FROM conversation_summaries WHERE conversation_id=? AND parent_conversation_id=''", [id], |row| row.get(0)).ok()?;
-    workspace(&uris)?.to_str().map(str::to_owned)
+    antigravity::recorded_workspace_in(&home().ok()?, id)
 }
 
 pub(crate) fn native_step(record: &Value) -> bool {
-    record["step_index"].is_u64()
-        && record["source"].is_string()
-        && record["type"].is_string()
-        && record["status"].is_string()
+    antigravity::native_step(record)
 }
 
 pub(crate) fn user_request(content: &str) -> Option<&str> {
-    content
-        .strip_prefix("<USER_REQUEST>\n")?
-        .split_once("\n</USER_REQUEST>")
-        .map(|(text, _)| text)
+    antigravity::user_request(content)
 }
 
-fn parse_steps(text: &str) -> Result<Session> {
-    let mut events = Vec::new();
-    let mut awaiting_reply = false;
-    for (line, raw) in text.lines().enumerate() {
-        let step: Value = serde_json::from_str(raw)?;
-        ensure!(native_step(&step), "invalid Antigravity CLI step");
-        if step["status"] != "DONE" {
-            continue;
-        }
-        let stamp = step["created_at"].as_str().map(str::to_owned);
-        let content = step["content"].as_str();
-        let message = match (step["source"].as_str(), step["type"].as_str()) {
-            (Some("USER_EXPLICIT"), Some("USER_INPUT")) => {
-                content.and_then(user_request).map(|text| {
-                    let kind = if awaiting_reply {
-                        EventKind::UserInterjection
-                    } else {
-                        EventKind::UserPrompt
-                    };
-                    awaiting_reply = true;
-                    (kind, text)
-                })
-            }
-            (Some("MODEL"), Some("PLANNER_RESPONSE")) => {
-                content.map(|text| (EventKind::AssistantReply, text))
-            }
-            (Some("MODEL"), Some("GENERIC")) => content.map(|text| (EventKind::ToolResult, text)),
-            _ => None,
-        };
-        if let Some((kind, text)) = message {
-            events.push(Event::text(kind, text, stamp.clone()).at_line(line));
-        }
-        if step["type"] == "PLANNER_RESPONSE" && step["source"] == "MODEL" {
-            if let Some(calls) = step["tool_calls"]
-                .as_array()
-                .filter(|calls| !calls.is_empty())
-            {
-                for call in calls {
-                    let name = call["name"]
-                        .as_str()
-                        .context("missing Antigravity CLI tool name")?;
-                    let mut event =
-                        Event::text(EventKind::ToolUse, call["args"].to_string(), stamp.clone())
-                            .at_line(line);
-                    event.tool = Some(name.to_owned());
-                    events.push(event);
-                }
-            } else if content.is_some_and(|body| !body.is_empty()) {
-                awaiting_reply = false;
-                events.push(Event::text(EventKind::TurnEnd, "", stamp).at_line(line));
-            }
-        }
+pub(crate) fn lookup_file_without_database(
+    id: &str,
+    limits: native_snapshot::Limits,
+) -> native_snapshot::Result<native_snapshot::Source> {
+    native_snapshot::validate_id(id, limits)?;
+    if !antigravity::canonical_id(id) {
+        return Err(native_snapshot::Unavailable::NotFound);
     }
-    Ok(Session {
-        id: String::new(),
-        runtime: "antigravity-cli".into(),
-        cwd: None,
-        events,
-    })
+    if let Some(path) = transcript_path(id).filter(|path| checked_file(path)) {
+        return native_snapshot::source_at("antigravity-cli", id, path);
+    }
+    Err(native_snapshot::Unavailable::NotFound)
 }
 
 impl Adapter for AntigravityCli {
@@ -230,7 +124,7 @@ impl Adapter for AntigravityCli {
         prompt: Option<&str>,
         system: Option<&str>,
     ) -> Option<String> {
-        if system.is_some() || !canonical_id(id) {
+        if system.is_some() || !antigravity::canonical_id(id) {
             return None;
         }
         let root = home().ok()?.join("conversations");
@@ -268,36 +162,7 @@ impl Adapter for AntigravityCli {
     }
 
     fn all_sessions(&self) -> Result<Vec<SessionRef>> {
-        let Some(db) = index()? else {
-            return Ok(Vec::new());
-        };
-        let mut statement = db.prepare("SELECT conversation_id, workspace_uris, title FROM conversation_summaries WHERE parent_conversation_id='' ORDER BY last_modified_time DESC")?;
-        let mut rows = statement.query([])?;
-        let mut sessions = Vec::new();
-        while let Some(row) = rows.next()? {
-            let id: String = row.get(0)?;
-            let Some(path) = transcript_path(&id).filter(|path| checked_file(path)) else {
-                continue;
-            };
-            let cwd = workspace(row.get_ref(1)?.as_str()?)
-                .and_then(|path| path.into_os_string().into_string().ok());
-            let title = row
-                .get_ref(2)?
-                .as_str()?
-                .chars()
-                .take(200)
-                .collect::<String>();
-            sessions.push(SessionRef {
-                id,
-                mtime: path.metadata()?.modified()?,
-                path,
-                cwd,
-                runtime: self.id(),
-                gist: None,
-                title: (!title.is_empty()).then_some(title),
-            });
-        }
-        Ok(sessions)
+        antigravity::list_sessions_in(&home()?, self.id(), false)
     }
 
     fn resolve(&self, id: &str, _cwd: Option<&Path>) -> Option<PathBuf> {
@@ -312,7 +177,7 @@ impl Adapter for AntigravityCli {
         limits: native_snapshot::Limits,
     ) -> native_snapshot::Result<native_snapshot::Source> {
         native_snapshot::validate_id(id, limits)?;
-        if !canonical_id(id) {
+        if !antigravity::canonical_id(id) {
             return Err(native_snapshot::Unavailable::NotFound);
         }
         if let Some(path) = transcript_path(id).filter(|path| checked_file(path)) {
@@ -342,7 +207,8 @@ impl Adapter for AntigravityCli {
             if !text.ends_with('\n') || text.is_empty() {
                 return Err(native_snapshot::Unavailable::Incomplete);
             }
-            parse_steps(text).map_err(|_| native_snapshot::Unavailable::Incomplete)?;
+            antigravity::parse_steps(text, self.id())
+                .map_err(|_| native_snapshot::Unavailable::Incomplete)?;
             return Ok(snapshot);
         }
         let first = text
@@ -384,7 +250,7 @@ impl Adapter for AntigravityCli {
             .as_ref()
             .is_some_and(native_step)
         {
-            return parse_steps(text);
+            return antigravity::parse_steps(text, self.id());
         }
         let mut events = Vec::new();
         let mut identity = None;
@@ -394,7 +260,7 @@ impl Adapter for AntigravityCli {
                 .map_err(|_| anyhow::anyhow!("invalid Antigravity CLI text turn"))?;
             ensure!(
                 turn.format == FORMAT
-                    && canonical_id(&turn.conversation_id)
+                    && antigravity::canonical_id(&turn.conversation_id)
                     && turn.turn > 0
                     && !turn.prompt.trim().is_empty()
                     && !turn.reply.trim().is_empty(),
@@ -420,40 +286,14 @@ impl Adapter for AntigravityCli {
     }
 
     fn tool_details(&self, _raw: &str, session: &Session, _include_output: bool) -> ToolDetails {
-        let mut details = ToolDetails::default();
-        for (index, event) in session.events.iter().enumerate() {
-            if event.kind == EventKind::ToolUse
-                && let Some(input) = event
-                    .text
-                    .as_deref()
-                    .and_then(|args| serde_json::from_str::<Value>(args).ok())
-                && !input.is_null()
-            {
-                details.insert(
-                    index,
-                    ToolDetail {
-                        input: Some(input),
-                        ..Default::default()
-                    },
-                );
-            }
-        }
-        details
+        antigravity::tool_details(session)
     }
 
     fn parse_for_replay(&self, text: &str) -> Result<Session> {
-        let mut session = self.parse(text)?;
-        for event in &mut session.events {
-            if event.kind == EventKind::ToolResult
-                && let Some(body) = event.text.take()
-            {
-                event.kind = EventKind::AssistantReply;
-                event.text = Some(format!(
-                    "[Antigravity CLI tool output without a call ID]\n{body}"
-                ));
-            }
-        }
-        Ok(session)
+        Ok(antigravity::parse_for_replay(
+            self.parse(text)?,
+            "Antigravity CLI",
+        ))
     }
 
     fn parse_observed_at(&self, path: &Path, text: &str) -> Result<Session> {

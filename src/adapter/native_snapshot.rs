@@ -197,6 +197,12 @@ pub(crate) fn lookup_files_without_database(
     limits: Limits,
 ) -> Result<Source> {
     validate_id(id, limits)?;
+    if runtime == "antigravity-cli" {
+        return super::antigravity_cli::lookup_file_without_database(id, limits);
+    }
+    if runtime == "antigravity-ide" {
+        return super::antigravity_ide::lookup_file_without_database(id, limits);
+    }
     let root = super::get(runtime)
         .map_err(|_| Unavailable::Unsupported)?
         .native_files_root()

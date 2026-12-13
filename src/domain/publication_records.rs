@@ -55,6 +55,7 @@ pub const RUNTIMES: &[&str] = &[
     "workbuddy",
     "gemini-cli",
     "antigravity-cli",
+    "antigravity-ide",
     "pi",
 ];
 
@@ -270,7 +271,7 @@ impl Classifier {
             "openclaw" => openclaw(record),
             "workbuddy" => workbuddy(record),
             "gemini-cli" => gemini(record),
-            "antigravity-cli" => agy(content),
+            "antigravity-cli" | "antigravity-ide" => agy(content),
             "pi" => pi(record),
             _ => None,
         }

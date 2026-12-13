@@ -19,6 +19,10 @@ pub(in crate::commands) struct Intent {
     parents: Vec<Parent>,
     pub(in crate::commands) sequence: u64,
     pub(in crate::commands) capture: bool,
+    /// Hook-verified workspace directory carried from Stop admission for runtimes whose native
+    /// transcript does not embed `cwd` and may have no summary index yet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    verified_workspace: Option<PathBuf>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -438,8 +442,13 @@ impl Intent {
         };
         let frozen = &bytes[..bytes.len().min(pending.input.bytes)];
         ensure!(
-            verify_identity(&claim, &pending.cwd, &path, frozen)?
-                == self.parents.first().map(|parent| parent.session.clone()),
+            verify_identity(
+                &claim,
+                &pending.cwd,
+                &path,
+                frozen,
+                self.verified_workspace.as_deref()
+            )? == self.parents.first().map(|parent| parent.session.clone()),
             "project Stop retained parent differs from its authority"
         );
         let project = read(&self.root)?.context("project Stop policy disappeared")?;
@@ -587,6 +596,7 @@ fn verify_identity(
     cwd: &Path,
     source: &Path,
     bytes: &[u8],
+    verified_workspace: Option<&Path>,
 ) -> Result<Option<String>> {
     ensure!(
         claim.native_binding.is_none(),
@@ -616,6 +626,31 @@ fn verify_identity(
             "project Stop native directory differs from its folder"
         );
         return parent_id(&header);
+    } else if claim.source == "antigravity-ide" {
+        let parsed =
+            adapter::get(&claim.source)?.parse_observed_at(source, std::str::from_utf8(bytes)?)?;
+        let Some((root, id)) = crate::adapter::antigravity_ide::path_root_and_id(source) else {
+            anyhow::bail!(
+                "project Stop native identity differs from its selected session and folder"
+            );
+        };
+        let folder_matches = match crate::adapter::antigravity_ide::workspace_lookup_at(&root, id) {
+            crate::adapter::antigravity::WorkspaceLookup::Indexed(workspaces) => workspaces
+                .iter()
+                .any(|w| w.is_absolute() && w.canonicalize().is_ok_and(|w| w == cwd)),
+            crate::adapter::antigravity::WorkspaceLookup::ChildSession => false,
+            crate::adapter::antigravity::WorkspaceLookup::Unindexed => {
+                verified_workspace
+                    .is_some_and(|w| w.is_absolute() && w.canonicalize().is_ok_and(|w| w == cwd))
+                    && claim.cwd.as_deref().map(Path::new).is_some_and(|p| {
+                        p.is_absolute() && p.canonicalize().is_ok_and(|p| p == cwd)
+                    })
+            }
+        };
+        ensure!(
+            parsed.id == claim.session_id && folder_matches,
+            "project Stop native identity differs from its selected session and folder"
+        );
     } else {
         let parsed =
             adapter::get(&claim.source)?.parse_observed_at(source, std::str::from_utf8(bytes)?)?;
@@ -667,6 +702,7 @@ pub(super) fn enqueue(project: &Project, candidate: &Candidate) -> Result<()> {
                     && record.runtime == candidate.runtime
                     && record.session == candidate.session_id
             }),
+        verified_workspace: (candidate.runtime == "antigravity-ide").then(|| candidate.cwd.clone()),
     };
     let (mut pending, mut observed) = crate::commands::stop_requests::observe(
         &store,
@@ -686,7 +722,8 @@ pub(super) fn enqueue(project: &Project, candidate: &Candidate) -> Result<()> {
             &descriptor,
             &candidate.cwd,
             &pending.source_path,
-            &observed.identity
+            &observed.identity,
+            intent.verified_workspace.as_deref(),
         )? == intent.parents.first().map(|parent| parent.session.clone()),
         "project Stop native parent changed during observation"
     );
