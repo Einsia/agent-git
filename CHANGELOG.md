@@ -8,6 +8,15 @@ its [GitHub Release](https://github.com/Einsia/agent-git/releases), and the
 
 ## [Unreleased]
 
+## [0.2.84] - 2026-12-13
+
+### Added
+
+- You can now import conversations from Antigravity IDE and Antigravity 2.0
+  with `agit import <full-id> --from antigravity-ide`. Run
+  `agit setup --runtime antigravity-ide` to install the skill, hooks, and MCP
+  server. These conversations can be imported but not resumed locally.
+
 ## [0.2.83] - 2026-12-12
 
 ### Fixed
