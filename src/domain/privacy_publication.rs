@@ -668,8 +668,30 @@ pub fn project_session(
     metadata: &Meta,
     redactor: &Redactor,
 ) -> Result<SessionProjection> {
-    check_input(log, view)?;
-    PrivateLayer::check_session_size(log.len(), view.len())?;
+    project_session_internal(policy, aliases, branch, log, view, metadata, redactor, true)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn project_session_internal(
+    policy: &PrivacyPolicy,
+    aliases: &mut PathAliasStore,
+    branch: Option<&str>,
+    log: &str,
+    view: &str,
+    metadata: &Meta,
+    redactor: &Redactor,
+    retain_private: bool,
+) -> Result<SessionProjection> {
+    if retain_private {
+        check_input(log, view)?;
+        PrivateLayer::check_session_size(log.len(), view.len())?;
+    } else {
+        ensure!(
+            log.len() <= super::privacy_envelope::MAX_PRIVATE_BYTES
+                && view.len() <= super::privacy_envelope::MAX_PRIVATE_BYTES,
+            "delivery snapshot exceeds input budget"
+        );
+    }
     policy.validate()?;
     meta::validate(metadata)?;
     storage::snapshot_files(log, view)?;
@@ -810,8 +832,8 @@ pub fn project_session(
     let public_metadata = projector.rewrite(&public_metadata)?;
     projector.finish_report()?;
     let mut private = PrivateLayer::new(
-        log,
-        view,
+        if retain_private { log } else { "" },
+        if retain_private { view } else { "" },
         serde_json::to_value(metadata)?,
         projector
             .aliases
@@ -1064,6 +1086,7 @@ impl Projector<'_> {
     fn native_message(&self, record: &Envelope) -> Option<(String, Vec<Value>)> {
         let value = &record.content;
         match record.source.as_str() {
+            "trae" | "trae-cn" => crate::adapter::trae::publication_message(value),
             // Words absorbed into a running turn, as publication reduced the record: only an
             // absorbed prompt reaches here, its content already through the block rule.
             "claude-code" | "claude-desktop"
@@ -2135,6 +2158,7 @@ fn record_cwd(record: &Envelope) -> Option<&str> {
             value["payload"]["cwd"].as_str()
         }
         "claude-code" | "claude-desktop" | "cursor" => value["cwd"].as_str(),
+        "trae" | "trae-cn" if value["type"] == "trae_session" => value["cwd"].as_str(),
         "workbuddy" => value["cwd"].as_str(),
         "openclaw" | "pi" if value["type"] == "session" => value["cwd"].as_str(),
         _ => None,
@@ -2727,6 +2751,138 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn control_characters_in_tool_output_do_not_enter_private_path_mappings() {
+        let raw = serde_json::json!({"type":"user","message":{"role":"user","content":[{
+            "type":"tool_result","tool_use_id":"call","content":"binary output /tmp/entry\u{7f}.bin"}]}}).to_string();
+        let logical = format!("agit-{}", "a".repeat(40));
+        let call = serde_json::json!({"type":"assistant","message":{"role":"assistant","content":[{
+            "type":"tool_use","id":"call","name":"Read","input":{}}]}});
+        let wrapped = transcript::wrap_lines(&format!("{call}\n{raw}\n"), "claude-code", &logical);
+        let mut projected = project_session(
+            &PrivacyPolicy::default(),
+            &mut PathAliasStore::default(),
+            None,
+            &wrapped,
+            &wrapped,
+            &Meta::new(logical, "claude-code".into(), String::new()),
+            &Redactor::new(Default::default()),
+        )
+        .unwrap();
+        projected.validate_private().unwrap();
+        assert!(
+            projected
+                .private
+                .path_aliases
+                .values()
+                .all(|path| !path.chars().any(char::is_control))
+        );
+        assert_eq!(
+            projected.private.session_bytes().unwrap().0.as_str(),
+            wrapped
+        );
+        assert!(projected.log().contains("binary output"));
+    }
+
+    #[test]
+    fn trae_publication_keeps_typed_text_and_not_connection_context() {
+        use crate::adapter::{Adapter, Event, EventKind, Session};
+        let id = "0123456789abcdef01234567";
+        let native = crate::adapter::trae::Trae
+            .render(
+                &Session {
+                    id: id.into(),
+                    runtime: "trae".into(),
+                    cwd: None,
+                    events: vec![
+                        Event::text(EventKind::UserPrompt, "A synthetic question", None),
+                        Event::text(EventKind::AssistantReply, "A synthetic answer", None),
+                    ],
+                },
+                id,
+                std::path::Path::new("/synthetic/workspace"),
+            )
+            .unwrap();
+        for source in ["trae", "trae-cn"] {
+            let native = native
+                .lines()
+                .map(|line| {
+                    let mut value: Value = serde_json::from_str(line).unwrap();
+                    if value["table"] == "chat_turn" {
+                        value["data"]["context"] = json!({"connection_material":"DO_NOT_PUBLISH"});
+                    }
+                    if value["table"] == "chat_message_general" {
+                        use base64::Engine;
+                        use sha2::Digest;
+                        let data="iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC";
+                        let bytes=base64::engine::general_purpose::STANDARD.decode(data).unwrap();
+                        let mut content: Value=serde_json::from_str(value["data"]["content"].as_str().unwrap()).unwrap();
+                        content.as_array_mut().unwrap().push(json!({"type":"image","image_id":"private-resource","source":{
+                            "type":"base64","media_type":"image/png","data":data,"sha256":hex::encode(sha2::Sha256::digest(bytes))}}));
+                        value["data"]["content"]=json!(content.to_string());
+                    }
+                    format!("{value}\n")
+                })
+                .collect::<String>();
+            let logical = format!("agit-{}", "a".repeat(40));
+            let wrapped = transcript::wrap_lines(&native, source, &logical);
+            let projected = project_session(
+                &PrivacyPolicy::default(),
+                &mut PathAliasStore::default(),
+                None,
+                &wrapped,
+                &wrapped,
+                &Meta::new(logical, source.into(), String::new()),
+                &Redactor::new(Default::default()),
+            )
+            .unwrap();
+            assert!(!projected.log().contains("DO_NOT_PUBLISH"));
+            let (session, details) =
+                crate::domain::transcript::display::parse_with_details(projected.view()).unwrap();
+            let user = session
+                .events
+                .iter()
+                .position(|e| e.kind == EventKind::UserPrompt)
+                .unwrap();
+            assert_eq!(details.images(user).len(), 2);
+            let image_only = projected
+                .view()
+                .lines()
+                .map(|line| {
+                    let mut value: Value = serde_json::from_str(line).unwrap();
+                    if value["content"]["type"] == "user" && value["content"]["isMeta"] != true {
+                        value["content"]["message"]["content"]
+                            .as_array_mut()
+                            .unwrap()
+                            .retain(|b| b["type"] == "image");
+                    }
+                    transcript::wrap_lines(
+                        &value["content"].to_string(),
+                        value["_source"].as_str().unwrap(),
+                        value["_session_id"].as_str().unwrap(),
+                    )
+                })
+                .collect::<String>();
+            let (session_only, details_only) =
+                crate::domain::transcript::display::parse_with_details(&image_only).unwrap();
+            let only_user = session_only
+                .events
+                .iter()
+                .position(|e| e.kind == EventKind::UserPrompt)
+                .unwrap();
+            assert_eq!(details_only.images(only_user).len(), 1);
+            assert!(!projected.log().contains("private-resource"));
+            assert_eq!(session.counts().prompts, 1);
+            assert_eq!(session.counts().replies, 1);
+            assert!(
+                session
+                    .events
+                    .iter()
+                    .any(|event| event.text.as_deref() == Some("A synthetic answer"))
+            );
+        }
     }
 
     #[test]

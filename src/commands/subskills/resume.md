@@ -42,8 +42,13 @@ This grouping offers candidates; it does not select a session target.
 | `--cwd <dir>` | Runtime working directory; without it, the folder the session last ran in (from another worktree of that repository, a terminal asks, here first) |
 | `--no-launch` | Resolve/materialize without starting |
 | `--force` | Explicitly replace local active claims; known unintegrated tracking history still refuses |
+| `--register-images` | Explicit experimental online registration of user PNGs with `--as trae` or `--as trae-cn`; temporarily starts the stopped target app, uploads through its account, closes it, then installs history |
 | `--tui` / `--no-tui` | Force or forbid the full-screen interface. `--tui` overrides the agent-session check but not `--json` / `-q` / `-y` |
 | `-y/--yes`, `-q/--quiet`, `-C/--directory`, `--no-color` | Common options; global `--json` emits the unified CLI JSON envelope |
+
+`--register-images` requires macOS, Node.js 22 or newer, a supported installed Trae build, a logged-in target account, and a native destination project already opened once in that product. Quit the target application first; the bridge never closes an existing running editor. The tested builds are Trae 3.6.24 and Trae CN 3.4.35; the checked CN 3.4.32 client build is also admitted. The online prepare phase uses a temporary loopback debugging transport to the native upload-only API; it sends no model request. Even with `--no-launch`, that phase starts and closes a dedicated native window. No credentials are exported from the editor.
+
+Private per-image registration journals under `AGIT_HOME/trae-image-registrations/` bind the source, target product, directory, account fingerprint and content digests. Completed registrations can be reused, but an uncertain upload or installation stops for inspection rather than uploading or installing again. Do not delete the journal just to bypass that refusal: first inspect the recorded native session ID and resources. Registration does not make cross-runtime conversion lossless, and it does not enable audio, video or tool-returned images.
 
 Preparing the same branch tip, runtime, and directory again reuses the existing runtime session when its recorded baseline remains valid. Without `--force`, a materialized instance whose branch advanced is superseded only when its recorded baseline proves that no new content exists; otherwise resume refuses before creating another writer.
 
