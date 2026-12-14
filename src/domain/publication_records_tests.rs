@@ -441,7 +441,7 @@ fn codex_publishes_the_persons_words_by_provenance_not_by_role() {
 #[test]
 fn every_runtime_keeps_its_replies_and_tools_and_withholds_unmarked_user_messages() {
     use RecordClass::*;
-    let cases = [
+    let mut cases = vec![
         (
             "antigravity-cli",
             json!({"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","status":"DONE","content":"<USER_REQUEST>\nread\n</USER_REQUEST>\n<ADDITIONAL_METADATA>private</ADDITIONAL_METADATA>"}),
@@ -638,6 +638,36 @@ fn every_runtime_keeps_its_replies_and_tools_and_withholds_unmarked_user_message
             RuntimeContext,
         ),
     ];
+    for source in ["trae", "trae-cn"] {
+        cases.extend([
+            (
+                source,
+                json!({"type":"trae_record","table":"chat_message_general","session_id":"s","visible":true,
+                    "data":{"content":[{"type":"text","text_content":"fix"}]}}),
+                Conversation,
+            ),
+            (
+                source,
+                json!({"type":"trae_record","table":"chat_message_task","session_id":"s","visible":true,
+                    "data":{"content":{"messages":[{"type":"plan_item","plan_item":{
+                        "thought":"done","reasoning_content":null,
+                        "tool_call_info":{"id":"c","name":"read","params":{},"result":"ok"}
+                    }}]},"summary":null}}),
+                Conversation,
+            ),
+            (
+                source,
+                json!({"type":"trae_session","session_id":"s","cwd":"/work"}),
+                RuntimeContext,
+            ),
+            (
+                source,
+                json!({"type":"trae_record","table":"history_v2","session_id":"s",
+                    "data":{"messages":AGENTS_MD}}),
+                RuntimeContext,
+            ),
+        ]);
+    }
     for (source, record, expected) in &cases {
         assert_eq!(class(source, record), *expected, "{source}: {record}");
         assert_stable(source, record);

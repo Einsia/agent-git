@@ -346,6 +346,7 @@ pub fn run(args: Args) -> CmdResult {
         cwd: args.cwd.clone(),
         no_launch: args.no_launch,
         force: false,
+        register_images: false,
     };
     match super::resume::resume_branch(&base.repo, &base.slug, &args.branch, &rargs)? {
         Some(res) => super::resume::finish_pub(res, args.no_launch),

@@ -367,6 +367,7 @@ pub fn run(args: Args) -> CmdResult {
                 cwd: args.cwd,
                 no_launch: args.no_launch,
                 force: false,
+                register_images: false,
             },
             super::resume::HubCheck::Done,
             move || receipt.map(|(client, receipt)| reuse::send(client, receipt)),
@@ -475,6 +476,7 @@ pub fn run(args: Args) -> CmdResult {
         cwd: args.cwd,
         no_launch: args.no_launch,
         force: false,
+        register_images: false,
     };
     // The fork exists only to carry this run: a run that is cancelled or refused before the
     // runtime comes up leaves neither the branch nor a reuse receipt behind.

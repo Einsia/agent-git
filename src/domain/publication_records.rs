@@ -53,6 +53,8 @@ pub const RUNTIMES: &[&str] = &[
     "hermes",
     "openclaw",
     "workbuddy",
+    "trae",
+    "trae-cn",
     "gemini-cli",
     "antigravity-cli",
     "antigravity-ide",
@@ -269,6 +271,7 @@ impl Classifier {
                 hermes(record, self.hermes_local)
             }
             "openclaw" => openclaw(record),
+            "trae" | "trae-cn" => crate::adapter::trae::published(content),
             "workbuddy" => workbuddy(record),
             "gemini-cli" => gemini(record),
             "antigravity-cli" | "antigravity-ide" => agy(content),

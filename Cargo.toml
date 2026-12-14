@@ -129,7 +129,6 @@ secret-vault = [
     "dep:crypto_box",
     "dep:keyring",
     "dep:security-framework",
-    "dep:zeroize",
 ]
 
 [dependencies]
@@ -220,6 +219,9 @@ fs2 = "0.4"
 sha1 = { version = "0.10", optional = true }
 blake3 = "1.8"
 sha2 = "0.10"
+aes = "0.8"
+hmac = "0.12"
+pbkdf2 = "0.12"
 hex = "0.4"
 http = "1.4"
 # provenance: one ed25519 key per machine, a session carries a signature, and the
@@ -236,7 +238,7 @@ base64 = "0.22"
 # `v1` is this crate's narrow cross-platform API; the `cli` feature stays off,
 # since it links every alternative store in.
 keyring = { version = "4.1", default-features = false, features = ["v1"], optional = true }
-zeroize = { version = "1", optional = true }
+zeroize = "1"
 
 # ── HTTP ────────────────────────────────────────────────────────────────
 # Blocking is enough: the CLI has no concurrent-request path. rustls keeps the

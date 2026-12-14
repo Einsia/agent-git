@@ -401,7 +401,7 @@ pub fn normalize_path(input: &str) -> Result<NormalizedPath> {
     let text = decode_file_uri(input)?;
     ensure!(!text.is_empty(), "path must not be empty");
     ensure!(
-        !text.contains(['\0', '\n', '\r']),
+        !text.chars().any(char::is_control),
         "path contains a control character"
     );
     let text = text.replace('\\', "/");
@@ -608,6 +608,9 @@ mod tests {
             "/Users/alice/Code/app/a b.txt"
         );
         assert!(normalize_path("/work/../../secret").is_err());
+        for control in ['\u{7f}', '\t', '\u{1b}', '\u{85}'] {
+            assert!(normalize_path(&format!("/work/name{control}.log")).is_err());
+        }
     }
 
     #[test]

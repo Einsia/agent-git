@@ -62,3 +62,19 @@ report `SQLITE_CANTOPEN(14)` — and open normally once copied).
 Running `kiro-cli chat --list-sessions` / `--list-models` on the remote host produced
 `~/.kiro/logs/20260731T163218598/{kiro,mcp,powers}.log`. That is the CLI's own log directory, not
 session data; nothing else was written on the remote host.
+
+## Trae restore acceptance
+
+This section describes a later, separate macOS experiment; the read-only scope of the
+initial survey above does not apply to it. The user explicitly authorized installation
+of synthetic sessions and manually verified new native replies in both products.
+
+- [Trae storage and integration plan](../trae-format.md) distinguishes observed storage,
+  user-verified continuation, and implementation work still required.
+- [trae/acceptance-scenario.json](trae/acceptance-scenario.json) contains wholly synthetic
+  semantic inputs and expected outcomes for CN 3.4.32 and international 3.6.24. It is not
+  a native import file or a complete database fixture.
+
+Real session exports, databases, cipher profiles, account settings and private IDs are
+not included. Offline installation plus manual continuation is verified for these
+samples; automatic selected-session launch, tools, attachments and live import are not.

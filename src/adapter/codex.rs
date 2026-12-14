@@ -2573,7 +2573,8 @@ mod tests {
     fn capture_keeps_a_rewound_segment_tail_and_maps_every_carrier() {
         use super::super::native_snapshot::{Limits, Source, lookup_codex_rollout_in};
 
-        let home = tempfile::tempdir().unwrap();
+        let home =
+            tempfile::tempdir_in(std::fs::canonicalize(std::env::temp_dir()).unwrap()).unwrap();
         let thread = "70707070-7070-4070-8070-707070707070";
         let segment = "80808080-8080-4080-8080-808080808080";
         let fork = "90909090-9090-4090-8090-909090909090";

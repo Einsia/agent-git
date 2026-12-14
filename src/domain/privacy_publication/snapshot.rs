@@ -16,7 +16,30 @@ pub(crate) struct PublicationSnapshot {
 
 impl PublicationSnapshot {
     pub fn capture(repo: &Repo, log: &str, view: &str, metadata: &Meta) -> Result<Self> {
-        check_input(log, view)?;
+        Self::capture_with_limit(repo, log, view, metadata, true)
+    }
+
+    pub(crate) fn capture_delivery(
+        repo: &Repo,
+        log: &str,
+        view: &str,
+        metadata: &Meta,
+    ) -> Result<Self> {
+        Self::capture_with_limit(repo, log, view, metadata, false)
+    }
+
+    fn capture_with_limit(
+        repo: &Repo,
+        log: &str,
+        view: &str,
+        metadata: &Meta,
+        retain_private: bool,
+    ) -> Result<Self> {
+        if retain_private {
+            check_input(log, view)?;
+        } else {
+            check_hydrated_size(log.len(), view.len(), false)?;
+        }
         storage::snapshot_files(log, view)?;
         meta::validate(metadata)?;
         let records = storage::parse_envelopes(log)?;
@@ -30,18 +53,23 @@ impl PublicationSnapshot {
                 .iter()
                 .any(|record| projector::has_wrapped_carrier(&record.content));
             let mut hydration = PublicationHydrator::new(repo.root(), preserve_protocol_ids)?;
-            let hydrated = hydration.jsonl(&native)?;
+            let hydrated = if retain_private {
+                hydration.jsonl(&native)?
+            } else {
+                hydration.jsonl_for_delivery(&native)?
+            };
             hydration.metadata(&mut metadata)?;
             (hydrated, hydration.used_values()?)
         } else {
             (native, BTreeSet::new())
         };
-        PrivateLayer::check_session_size(hydrated.len(), 0)?;
+        check_hydrated_size(hydrated.len(), 0, retain_private)?;
         let contents = hydrated
             .lines()
             .map(serde_json::from_str::<Value>)
             .collect::<std::result::Result<Vec<_>, _>>()?;
-        let (restored, restored_view) = restore_events(records, contents, view)?;
+        let (restored, restored_view) =
+            restore_events_with_limit(records, contents, view, retain_private)?;
         Ok(Self {
             source_log: Zeroizing::new(log.to_owned()),
             log: restored,
@@ -49,6 +77,28 @@ impl PublicationSnapshot {
             metadata,
             protected_values,
         })
+    }
+
+    pub(crate) fn project_delivery(
+        self,
+        policy: &PrivacyPolicy,
+        aliases: &mut PathAliasStore,
+        branch: Option<&str>,
+        redactor: &Redactor,
+        target_session: &str,
+    ) -> Result<(BTreeMap<String, Vec<u8>>, ProjectionReport)> {
+        let mut projection = project_session_internal(
+            policy,
+            aliases,
+            branch,
+            &self.log,
+            &self.view,
+            &self.metadata,
+            redactor,
+            false,
+        )?;
+        let files = projection.prepare_git(target_session)?;
+        Ok((files, projection.report().clone()))
     }
 
     pub fn project(
@@ -77,10 +127,32 @@ impl PublicationSnapshot {
     }
 }
 
+#[cfg(test)]
 fn restore_events(
     records: Vec<Envelope>,
     contents: Vec<Value>,
     view: &str,
+) -> Result<(Zeroizing<String>, Zeroizing<String>)> {
+    restore_events_with_limit(records, contents, view, true)
+}
+
+fn check_hydrated_size(log: usize, view: usize, retain_private: bool) -> Result<()> {
+    if retain_private {
+        return PrivateLayer::check_session_size(log, view);
+    }
+    ensure!(
+        log <= super::super::privacy_envelope::MAX_PRIVATE_BYTES
+            && view <= super::super::privacy_envelope::MAX_PRIVATE_BYTES,
+        "publication hydration exceeds input budget"
+    );
+    Ok(())
+}
+
+fn restore_events_with_limit(
+    records: Vec<Envelope>,
+    contents: Vec<Value>,
+    view: &str,
+    retain_private: bool,
 ) -> Result<(Zeroizing<String>, Zeroizing<String>)> {
     ensure!(
         records.len() == contents.len(),
@@ -149,7 +221,11 @@ fn restore_events(
     let lines: Vec<_> = unique.iter().map(storage::envelope_line).collect();
     let mut restored = Zeroizing::new(String::new());
     for index in sequence {
-        PrivateLayer::check_session_size(restored.len().saturating_add(lines[index].len()), 0)?;
+        check_hydrated_size(
+            restored.len().saturating_add(lines[index].len()),
+            0,
+            retain_private,
+        )?;
         restored.push_str(&lines[index]);
     }
     let mut restored_view = Zeroizing::new(String::new());
@@ -158,9 +234,10 @@ fn restore_events(
             .get(line)
             .context("VIEW is outside the source LOG")?;
         let line = &lines[*index];
-        PrivateLayer::check_session_size(
+        check_hydrated_size(
             restored.len(),
             restored_view.len().saturating_add(line.len()),
+            retain_private,
         )?;
         restored_view.push_str(line);
     }
@@ -171,6 +248,21 @@ fn restore_events(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn delivery_budget_does_not_allocate_an_unused_private_envelope() {
+        let bytes = 30 * 1024 * 1024;
+        assert!(check_hydrated_size(bytes, bytes, true).is_err());
+        assert!(check_hydrated_size(bytes, bytes, false).is_ok());
+        assert!(
+            check_hydrated_size(
+                super::super::super::privacy_envelope::MAX_PRIVATE_BYTES + 1,
+                0,
+                false
+            )
+            .is_err()
+        );
+    }
 
     /// Repeated quotes resolve transitive evidence even when their sources appear later in LOG.
     #[test]

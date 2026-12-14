@@ -30,6 +30,8 @@ fn user_skill(relative: &str) -> crate::Result<PathBuf> {
 runtimes! {
     ("claude-code", "Claude Code", ["claude", "cc"], super::claude_code::ClaudeCode, Some(|| user_skill(".claude/skills/agit"))),
     ("codex", "Codex", ["cx", "chatgpt-desktop", "chatgpt", "chatgpt-app", "codex-app"], super::codex::Codex, Some(|| Ok(super::codex::codex_home()?.join("skills/agit")))),
+    ("trae", "Trae", [], super::trae::Trae, None),
+    ("trae-cn", "Trae CN", [], super::trae::TraeCn, None),
     ("cursor", "Cursor", [], super::cursor::Cursor, Some(|| user_skill(".cursor/skills/agit"))),
     ("claude-desktop", "Claude Desktop", ["claude-app"], super::claude_desktop::ClaudeDesktop, None),
     ("opencode", "OpenCode", [], super::opencode::OpenCode, Some(|| user_skill(".config/opencode/skills/agit"))),

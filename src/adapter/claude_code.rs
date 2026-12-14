@@ -714,6 +714,15 @@ fn parse_records(
                         EventKind::UserPrompt
                     };
                     events.push(Event::text(kind, t, ts).at_line(lineno));
+                } else if content
+                    .and_then(serde_json::Value::as_array)
+                    .is_some_and(|blocks| {
+                        blocks.iter().any(|block| {
+                            block["type"] == "image" && block["source"].get("sha256").is_some()
+                        })
+                    })
+                {
+                    events.push(Event::text(EventKind::UserPrompt, "", ts).at_line(lineno));
                 }
             }
             "assistant" => {

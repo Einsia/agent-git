@@ -522,6 +522,7 @@ fn native_reason(error: native_snapshot::Unavailable) -> &'static str {
         Reason::Database => "native_database",
         Reason::Incomplete => "native_incomplete",
         Reason::Changed => "native_changed",
+        Reason::ImageUnavailable => "native_image_unavailable",
     }
 }
 
