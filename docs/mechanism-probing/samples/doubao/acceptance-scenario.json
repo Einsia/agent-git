@@ -1,0 +1,108 @@
+{
+  "schema_version": 1,
+  "kind": "synthetic_semantic_source_scenario",
+  "runtime_candidate": "doubao-work",
+  "registration_status": "implemented_offline_source",
+  "proposed_agentgit_capability": "ImportOnly",
+  "native_api_payload": false,
+  "contains_real_user_data": false,
+  "purpose": "Specify source-capture contracts without presenting a native import file or complete session fixture.",
+  "tested_installation": {
+    "product": "Doubao Work within Doubao desktop",
+    "version": "2.39.20",
+    "platform": "macos"
+  },
+  "invented_observation": {
+    "conversation_ref": "synthetic-conversation",
+    "main_chain_pages": [
+      {
+        "messages": [
+          {
+            "id": "synthetic-assistant",
+            "index": "2",
+            "role": "assistant",
+            "lazy": true
+          }
+        ],
+        "has_more": true,
+        "next_cursor": "2"
+      },
+      {
+        "messages": [
+          {
+            "id": "synthetic-user",
+            "index": "1",
+            "role": "user",
+            "text": "Summarize the test artifact."
+          }
+        ],
+        "has_more": false
+      }
+    ],
+    "full_message": {
+      "id": "synthetic-assistant",
+      "conversation_ref": "synthetic-conversation",
+      "blocks": [
+        {
+          "kind": "text",
+          "text": "The synthetic artifact is ready.",
+          "finished": true
+        }
+      ]
+    },
+    "execution_evidence": [
+      {
+        "kind": "tool_call",
+        "id": "synthetic-call",
+        "name": "Read",
+        "input": {
+          "path": "synthetic-artifact.txt"
+        }
+      },
+      {
+        "kind": "tool_result",
+        "call_id": "synthetic-call",
+        "output": "Synthetic fixture content",
+        "error": false
+      }
+    ],
+    "resource": {
+      "name": "synthetic-artifact.txt",
+      "utf8_content": "Synthetic fixture content",
+      "status": "bytes_available"
+    }
+  },
+  "required_assertions": [
+    "Keep the selected account and native conversation ownership explicit.",
+    "Follow advancing cursors until explicit server pagination completion.",
+    "Refuse a stalled cursor, mixed owner or incompatible response instead of reporting complete success.",
+    "Preserve raw pages separately from ordered visible history and full-message bodies.",
+    "Resolve lazy bodies or record unavailability; a placeholder is not a successful full export.",
+    "Pair tool results by call ID and keep unavailable output distinct from an empty successful output.",
+    "Keep trajectory evidence separate from main user turns to avoid duplication.",
+    "Preserve source revision and completion state rather than assuming append-only storage.",
+    "Verify resource bytes and content hashes, not only URLs or file names.",
+    "Exclude unrelated artifacts, credentials and permission grants from resource collection.",
+    "Never claim native import, live environment restore or universal fidelity from source export."
+  ],
+  "actual_research_evidence": {
+    "real_main_chain_pagination": "passed: eight small pages matched a current single-page baseline",
+    "real_full_reply_body_read": "passed: eight bodies matched native main-chain blocks",
+    "actual_lazy_placeholder_sample": "not_encountered",
+    "trajectory_restart_retention": "observed_in_one_sample",
+    "tool_call_result_pairing": "observed",
+    "generated_file_and_tool_image_bytes": "offline_hash_and_readback_passed",
+    "uploaded_user_attachment": "deferred_no_user_selected_sample",
+    "arbitrary_native_import": "not_established",
+    "running_environment_restore": "not_verified"
+  },
+  "pending_cases": [
+    "thread_and_section_enumeration",
+    "regenerate_edit_delete_and_compaction",
+    "multiple_agents_and_trajectory_cleanup",
+    "supported_authorized_transport",
+    "huge_history_and_interrupted_reads",
+    "publication_and_private_context_protection",
+    "end_to_end_agentgit_capture_and_conversion"
+  ]
+}

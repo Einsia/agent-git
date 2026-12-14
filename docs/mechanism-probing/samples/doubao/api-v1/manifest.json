@@ -1,0 +1,56 @@
+{
+  "format": "agentgit-doubao-work-api-v1",
+  "value_codec": "json",
+  "producer_kind": "api_projection",
+  "application_version": "synthetic-api",
+  "observed_at": "2026-01-01T00:00:00Z",
+  "scope": {
+    "product": "doubao-work",
+    "source_instance": "synthetic-api-client",
+    "account_scope": "synthetic-account",
+    "conversation_id": "synthetic-conversation"
+  },
+  "files": [
+    {
+      "path": "response.json",
+      "kind": "api_response",
+      "bytes": 1648,
+      "sha256": "9dc122116bf452743a06d68a68a5e94a68a9fb5733b53da2261f6fb987950277"
+    },
+    {
+      "path": "trajectory.jsonl",
+      "kind": "diagnostic",
+      "bytes": 193,
+      "sha256": "1648aa01e689abc6572e5865d18e9459994e4f6cb1deb3addff4ed7a81c9ab37"
+    }
+  ],
+  "pages": [
+    {
+      "file": "response.json",
+      "turns_pointer": "/turns",
+      "conversation_id_pointer": "/conversation_id",
+      "has_more_pointer": "/has_more"
+    }
+  ],
+  "mapping": {
+    "turn_id": "/turn_id",
+    "sequence": "/sequence",
+    "status": "/status",
+    "messages": [
+      {
+        "pointer": "/user",
+        "id": "/item_id",
+        "role": "/role",
+        "content": "/content",
+        "truncated": "/truncated"
+      },
+      {
+        "pointer": "/assistant",
+        "id": "/item_id",
+        "role": "/role",
+        "content": "/content",
+        "truncated": "/truncated"
+      }
+    ]
+  }
+}

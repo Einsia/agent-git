@@ -5,6 +5,9 @@
 #[path = "support/lab_env.rs"]
 mod lab_env;
 
+#[path = "support/codex_config_fixture.rs"]
+mod codex_config_fixture;
+
 #[path = "support/stop_requests.rs"]
 mod stop_requests;
 
@@ -967,6 +970,21 @@ fn desktop_settings(command: &mut Command, base: &str) {
     }
 }
 
+fn release_fixture_checkout(repo: &Repo, branch: &str) {
+    let listing = repo.git(&["worktree", "list", "--porcelain"]).unwrap();
+    let expected = format!("branch refs/heads/{branch}");
+    for entry in listing.split("\n\n") {
+        if entry.lines().any(|line| line == expected)
+            && let Some(path) = entry
+                .lines()
+                .find_map(|line| line.strip_prefix("worktree "))
+            && Path::new(path).canonicalize().unwrap() != repo.root().canonicalize().unwrap()
+        {
+            repo.git(&["worktree", "remove", "--force", path]).unwrap();
+        }
+    }
+}
+
 fn git_command(root: &Path) -> Command {
     let mut command = Command::new("git");
     command.env_clear_local();
@@ -976,6 +994,7 @@ fn git_command(root: &Path) -> Command {
         }
     }
     command
+        .env("PATH", lab_env::path_without_runtimes())
         .env("HOME", root)
         .env("USERPROFILE", root)
         .env("GIT_CONFIG_NOSYSTEM", "1")
@@ -1178,6 +1197,9 @@ fn session_push_registers_owner_and_preserves_mixed_history_and_immutable_retrie
                     *arg
                 }
             }));
+        if args.windows(2).any(|pair| pair == ["--as", "codex"]) {
+            command.env("PATH", codex_config_fixture::path());
+        }
         command.output().unwrap()
     };
     let run_home = |args: &[&str], automatic: bool, selected_home: &Path| {
@@ -12538,6 +12560,7 @@ fn run_resume_and_pull_take_a_published_form_as_the_turn_it_publishes() {
         session.turn = Some(1);
         let text: String = records.iter().map(|record| format!("{record}\n")).collect();
         let log = transcript::wrap_lines(&text, "claude-code", &session.session);
+        release_fixture_checkout(&repo, "talk");
         repo.git(&["checkout", "--quiet", "-B", "talk", "main"])
             .unwrap();
         write_snapshot(repo.root(), &log, &log).unwrap();
@@ -12780,6 +12803,7 @@ fn a_newer_turn_from_another_computer_is_brought_over_as_the_hub_holds_it() {
         assistant("u5", "u4", "Updated the tests."),
     ]);
     let uploaded = settle(&lines(&records), 2);
+
     assert_success(&run(&["--yes", "push", "alice/app@talk"]));
     let published = git(&remote, &["rev-parse", "refs/heads/talk"]);
     assert_ne!(
@@ -12871,6 +12895,7 @@ fn a_newer_turn_from_another_computer_is_brought_over_as_the_hub_holds_it() {
     ]);
     let unpublished = settle(&lines(&own), 3);
     refused("continued in two places", &unpublished);
+    release_fixture_checkout(&repo, "talk");
     repo.git(&["checkout", "--quiet", "-B", "talk", &uploaded])
         .unwrap();
 
@@ -12919,6 +12944,7 @@ fn a_newer_turn_from_another_computer_is_brought_over_as_the_hub_holds_it() {
     }
     // Stopped after the record was written and before the branch moved, which leaves the branch
     // and its checkout at the uploaded turn: the next resume moves it.
+    release_fixture_checkout(&repo, "talk");
     repo.git(&["checkout", "--quiet", "-B", "talk", &uploaded])
         .unwrap();
     let output = run(&["resume", "alice/app@talk", "--no-launch"]);
@@ -12931,6 +12957,7 @@ fn a_newer_turn_from_another_computer_is_brought_over_as_the_hub_holds_it() {
     assert_eq!(head(), brought);
     // Stopped there again, and meanwhile the other computer adds another turn on the Hub: the next
     // resume moves the branch over the recorded turn and brings the new one over on top of it.
+    release_fixture_checkout(&repo, "talk");
     repo.git(&["checkout", "--quiet", "-B", "talk", &uploaded])
         .unwrap();
     let again = laptop_turn(

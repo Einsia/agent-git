@@ -38,6 +38,7 @@ runtimes! {
     ("hermes", "Hermes", ["hermes-agent"], super::hermes::Hermes, Some(|| Ok(super::hermes::home()?.join("skills/agit")))),
     ("openclaw", "OpenClaw", [], super::openclaw::OpenClaw, Some(|| Ok(super::openclaw::home()?.join("skills/agit")))),
     ("workbuddy", "WorkBuddy", ["workbuddy-ai"], super::workbuddy::WorkBuddy, Some(|| Ok(super::workbuddy::home()?.join("skills/agit")))),
+    ("doubao-work", "Doubao Work", ["doubao"], super::doubao_work::DoubaoWork, None),
     ("gemini-cli", "Gemini CLI", ["gemini"], super::gemini_cli::GeminiCli, Some(|| Ok(super::gemini_cli::home()?.join("skills/agit")))),
     ("pi", "Pi", [], super::pi::Pi, Some(|| Ok(super::pi::home()?.join("skills/agit")))),
     ("antigravity-cli", "Antigravity CLI", ["agy"], super::antigravity_cli::AntigravityCli, Some(|| user_skill(".gemini/antigravity-cli/skills/agit"))),
