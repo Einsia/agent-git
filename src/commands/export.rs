@@ -357,14 +357,7 @@ fn write_output(writer: &mut impl std::io::Write, bytes: &[u8]) -> std::io::Resu
 fn to_native(envelopes: &str, runtime: &str) -> crate::Result<String> {
     // Native exports form replayable call/result pairs; jsonl preserves the raw native records.
     let (session, details) = transcript::display::parse_with_details(envelopes)?;
-    let target = adapter::get(runtime)?;
-    details.ensure_image_target(target.format())?;
-    let id = if target.format() == "trae" {
-        target.mint_id()
-    } else {
-        "export".to_owned()
-    };
-    target.render_with(&session, &id, std::path::Path::new("."), &details)
+    adapter::get(runtime)?.render_with(&session, "export", std::path::Path::new("."), &details)
 }
 
 fn required_sequence(repo: &Repo, sha: &str, which: &str) -> crate::Result<String> {
@@ -476,29 +469,6 @@ fn to_markdown(envelopes: &str) -> crate::Result<String> {
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn trae_native_export_uses_a_valid_identity_for_both_products() {
-        let raw = concat!(
-            "{\"type\":\"user\",\"sessionId\":\"source\",\"message\":{\"role\":\"user\",\"content\":\"Synthetic question\"}}\n",
-            "{\"type\":\"assistant\",\"sessionId\":\"source\",\"message\":{\"role\":\"assistant\",\"content\":\"Synthetic answer\"}}\n"
-        );
-        let saved = crate::domain::transcript::wrap_lines(
-            raw,
-            "claude-code",
-            &format!("agit-{}", "a".repeat(40)),
-        );
-        for runtime in ["trae", "trae-cn"] {
-            let exported = super::to_native(&saved, runtime).unwrap();
-            let parsed = crate::adapter::get(runtime)
-                .unwrap()
-                .parse(&exported)
-                .unwrap();
-            assert_eq!(parsed.id.len(), 24);
-            assert!(parsed.id.bytes().all(|byte| byte.is_ascii_hexdigit()));
-            assert_eq!(parsed.counts().prompts, 1);
-            assert_eq!(parsed.counts().replies, 1);
-        }
-    }
     #[test]
     fn protection_precedes_export_rendering_and_preserves_source_envelopes() {
         let dir = tempfile::tempdir().unwrap();

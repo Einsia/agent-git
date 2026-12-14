@@ -83,7 +83,6 @@ fn parse_selected<E: Borrow<Envelope>>(
                 Event::text(EventKind::UserPrompt, text, None).at_line(position),
                 None,
                 false,
-                Vec::new(),
             ));
             continue;
         }
@@ -108,7 +107,6 @@ fn parse_selected<E: Borrow<Envelope>>(
         } else {
             ToolDetails::default()
         };
-        details.validate_images()?;
         for (index, mut event) in parsed.events.into_iter().enumerate() {
             let line = event
                 .line
@@ -122,17 +120,15 @@ fn parse_selected<E: Borrow<Envelope>>(
                 event,
                 details.get(index).cloned(),
                 details.is_receipt(index),
-                details.images(index).to_vec(),
             ));
         }
     }
-    events.sort_by_key(|(event, _, _, _)| event.line);
+    events.sort_by_key(|(event, _, _)| event.line);
     let mut details = ToolDetails::default();
     let events = events
         .into_iter()
         .enumerate()
-        .map(|(index, (event, detail, receipt, images))| {
-            details.insert_images(index, images);
+        .map(|(index, (event, detail, receipt))| {
             if let Some(detail) = detail {
                 details.insert(index, detail);
             }
@@ -191,7 +187,6 @@ pub fn render_native(
         }
     }
     let (session, details) = parse_with_details(envelopes)?;
-    details.ensure_image_target(dst.format())?;
     Ok((dst.render_with(&session, id, cwd, &details)?, true))
 }
 

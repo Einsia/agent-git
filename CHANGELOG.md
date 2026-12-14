@@ -8,14 +8,6 @@ its [GitHub Release](https://github.com/Einsia/agent-git/releases), and the
 
 ## [Unreleased]
 
-## [0.2.85] - 2026-12-14
-
-### Fixed
-
-- `agit setup` now registers MCP servers and Antigravity hooks even when their
-  JSON configuration files are empty or contain only whitespace. It still
-  leaves invalid, nonblank JSON files untouched.
-
 ## [0.2.84] - 2026-12-13
 
 ### Added

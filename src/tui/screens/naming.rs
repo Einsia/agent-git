@@ -50,7 +50,6 @@ impl ImportChoice {
     fn args(&self) -> crate::commands::import::Args {
         crate::commands::import::Args {
             session: Some(self.identity.session_id.clone()),
-            bundle: None,
             name: None,
             from: Some(self.identity.runtime.clone()),
             link_only: false,

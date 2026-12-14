@@ -61,45 +61,6 @@ pub(crate) fn legacy_details(
         // Unknown format family: better an empty table than reading against a guessed shape.
         _ => {}
     }
-    if format == "claude-code" {
-        for (index, event) in session
-            .events
-            .iter()
-            .enumerate()
-            .filter(|(_, e)| e.kind == EventKind::UserPrompt)
-        {
-            let Some(value) = event
-                .line
-                .and_then(|line| lines.get(line))
-                .and_then(|line| parse_line(line))
-            else {
-                continue;
-            };
-            let Some(blocks) = value["message"]["content"].as_array() else {
-                continue;
-            };
-            if !blocks
-                .iter()
-                .any(|b| b["type"] == "image" && b["source"].get("sha256").is_some())
-            {
-                continue;
-            }
-            let mut content = Vec::new();
-            for block in blocks {
-                if block["type"] == "image" {
-                    match super::trae::captured_image(block) {
-                        Ok(image) => content.push(super::UserContent::Image(image)),
-                        Err(_) => out.reject_invalid_image(),
-                    }
-                } else if block["type"] == "text"
-                    && let Some(text) = block["text"].as_str()
-                {
-                    content.push(super::UserContent::Text(text.into()));
-                }
-            }
-            out.insert_images(index, content);
-        }
-    }
     out
 }
 

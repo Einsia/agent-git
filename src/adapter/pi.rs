@@ -381,50 +381,9 @@ impl Adapter for Pi {
     }
 
     fn tool_details(&self, raw: &str, session: &Session, output: bool) -> ToolDetails {
-        let mut details = parse(raw)
+        parse(raw)
             .map(|parsed| message::details(session, &parsed.calls, &parsed.outputs, output))
-            .unwrap_or_default();
-        let lines: Vec<_> = raw.lines().collect();
-        for (index, event) in session
-            .events
-            .iter()
-            .enumerate()
-            .filter(|(_, e)| e.kind == EventKind::UserPrompt)
-        {
-            let Some(row) = event
-                .line
-                .and_then(|n| lines.get(n))
-                .and_then(|l| serde_json::from_str::<Value>(l).ok())
-            else {
-                continue;
-            };
-            let Some(blocks) = row["message"]["content"].as_array() else {
-                continue;
-            };
-            if !blocks.iter().any(|b| b["type"] == "image") {
-                continue;
-            }
-            let mut content = Vec::new();
-            for block in blocks {
-                if block["type"] == "text" {
-                    if let Some(text) = block["text"].as_str() {
-                        content.push(super::UserContent::Text(text.into()));
-                    }
-                } else if block["type"] == "image" {
-                    let image = super::UserImage {
-                        mime_type: block["mimeType"].as_str().unwrap_or("").into(),
-                        data: block["data"].as_str().unwrap_or("").into(),
-                    };
-                    if super::trae::validate_user_image(&image).is_ok() {
-                        content.push(super::UserContent::Image(image));
-                    } else {
-                        details.reject_invalid_image();
-                    }
-                }
-            }
-            details.insert_images(index, content);
-        }
-        details
+            .unwrap_or_default()
     }
 
     fn open_tool_calls(&self, raw: &str) -> Vec<OpenCall> {
@@ -449,7 +408,6 @@ impl Adapter for Pi {
         details: &ToolDetails,
     ) -> Result<String> {
         ensure!(valid_id(id), "Pi refuses session id `{id}`");
-        details.ensure_image_target("pi")?;
         let mut out = format!(
             "{}\n",
             json!({"type":"session","version":VERSION,"id":id,"cwd":cwd.to_string_lossy(),"timestamp":stamp(None)})
@@ -475,12 +433,6 @@ impl Adapter for Pi {
                     });
                     value["message"]["content"] =
                         json!([{"type":"text","text":event.text.as_deref().unwrap_or("")}]);
-                    if event.kind == EventKind::UserPrompt && !details.images(index).is_empty() {
-                        value["message"]["content"] = json!(details.images(index).iter().map(|block| match block {
-                            super::UserContent::Text(text) => json!({"type":"text","text":text}),
-                            super::UserContent::Image(image) => json!({"type":"image","mimeType":image.mime_type,"data":image.data}),
-                        }).collect::<Vec<_>>());
-                    }
                     if event.kind == EventKind::AssistantReply {
                         value["message"]["stopReason"] = json!("stop");
                         value["message"]["usage"] = json!({"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"totalTokens":0,"cost":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"total":0}});
@@ -490,7 +442,6 @@ impl Adapter for Pi {
                     let detail = details.get(index).cloned().unwrap_or_default();
                     value["message"]["role"] = json!("assistant");
                     value["message"]["stopReason"] = json!("toolUse");
-                    value["message"]["usage"] = json!({"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"totalTokens":0,"cost":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"total":0}});
                     value["message"]["content"] = json!([{
                         "type":"toolCall",
                         "id":key,
@@ -759,11 +710,7 @@ fn parse(raw: &str) -> Result<Parsed> {
             match body["role"].as_str() {
                 Some("user" | "assistant") => {
                     let text = message::text(&body["content"]);
-                    let user_image = body["role"] == "user"
-                        && body["content"]
-                            .as_array()
-                            .is_some_and(|blocks| blocks.iter().any(|b| b["type"] == "image"));
-                    if !text.is_empty() || user_image {
+                    if !text.is_empty() {
                         events.push(Event::text(
                             if body["role"] == "user" {
                                 EventKind::UserPrompt
@@ -794,7 +741,6 @@ fn parse(raw: &str) -> Result<Parsed> {
                                     parsed.calls.push(call);
                                 }
                                 Some("text") => {}
-                                Some("image") if body["role"] == "user" => {}
                                 _ => events.push(Event::text(EventKind::Other, "", ts.clone())),
                             }
                         }
@@ -804,16 +750,6 @@ fn parse(raw: &str) -> Result<Parsed> {
                     }
                 }
                 Some("toolResult") => {
-                    if body["content"]
-                        .as_array()
-                        .is_some_and(|blocks| blocks.iter().any(|b| b["type"] != "text"))
-                    {
-                        events.push(Event::text(
-                            EventKind::Other,
-                            "unsupported non-text tool output",
-                            ts.clone(),
-                        ));
-                    }
                     let output = Output {
                         id: body["toolCallId"]
                             .as_str()

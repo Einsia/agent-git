@@ -36,13 +36,9 @@ pub(crate) mod codex_ownership;
 #[cfg(feature = "cli")]
 pub(crate) mod codex_provider;
 pub(crate) mod codex_rollout;
-#[cfg(test)]
-#[path = "../../tests/support/codex_config_fixture.rs"]
-pub(crate) mod codex_test_fixture;
 mod codex_titles;
 pub mod cursor;
 pub mod detail;
-pub mod doubao_work;
 pub mod enrich;
 pub mod gemini_cli;
 pub mod hermes;
@@ -57,7 +53,6 @@ pub(crate) mod probe;
 pub(crate) mod protocol_ids;
 mod session_visibility;
 mod sqlite_native;
-pub mod trae;
 pub(crate) mod transcript_cwd;
 pub mod workbuddy;
 
@@ -681,8 +676,6 @@ pub struct ToolDetail {
 /// render", and cross-runtime installation ([`crate::domain::install`]) is its only filler.
 #[derive(Debug, Clone, Default)]
 pub struct ToolDetails {
-    image_error: bool,
-    user_images: std::collections::HashMap<usize, Vec<UserContent>>,
     map: std::collections::HashMap<usize, ToolDetail>,
     /// Indices of receipt-shaped events: they are a projection of another call (the Codex source
     /// projects patch_apply_end into a FileEdit while the real call has a ToolUse event of its
@@ -692,51 +685,7 @@ pub struct ToolDetails {
     receipts: std::collections::HashSet<usize>,
 }
 
-/// A self-contained user image; its source adapter validates the encoded content.
-#[derive(Debug, Clone)]
-pub struct UserImage {
-    pub mime_type: String,
-    pub data: String,
-}
-
-/// Ordered content of a user message that carries captured images.
-#[derive(Debug, Clone)]
-pub enum UserContent {
-    Text(String),
-    Image(UserImage),
-}
-
 impl ToolDetails {
-    pub fn insert_images(&mut self, index: usize, images: Vec<UserContent>) {
-        if !images.is_empty() {
-            self.user_images.insert(index, images);
-        }
-    }
-    pub fn images(&self, index: usize) -> &[UserContent] {
-        self.user_images
-            .get(&index)
-            .map(Vec::as_slice)
-            .unwrap_or_default()
-    }
-    pub fn reject_invalid_image(&mut self) {
-        self.image_error = true;
-    }
-    pub fn validate_images(&self) -> Result<()> {
-        anyhow::ensure!(
-            !self.image_error,
-            "captured image is invalid; refusing to discard it"
-        );
-        Ok(())
-    }
-    pub fn ensure_image_target(&self, target: &str) -> Result<()> {
-        self.validate_images()?;
-        anyhow::ensure!(
-            self.user_images.is_empty() || target == "pi",
-            "captured user images can currently be restored only into Pi; refusing to discard them"
-        );
-        Ok(())
-    }
-
     pub fn insert(&mut self, event_idx: usize, detail: ToolDetail) {
         self.map.insert(event_idx, detail);
     }
@@ -750,10 +699,7 @@ impl ToolDetails {
         self.receipts.contains(&event_idx)
     }
     pub fn is_empty(&self) -> bool {
-        self.map.is_empty()
-            && self.receipts.is_empty()
-            && self.user_images.is_empty()
-            && !self.image_error
+        self.map.is_empty() && self.receipts.is_empty()
     }
 }
 
@@ -1243,20 +1189,6 @@ pub fn infer_runtime(text: &str) -> Option<&'static str> {
         let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else {
             continue;
         };
-        if v["kind"]
-            .as_str()
-            .is_some_and(|kind| kind.starts_with("doubao."))
-            && v["session_id"].is_string()
-        {
-            return Some("doubao-work");
-        }
-        if v["type"] == "trae_session" || v["type"] == "trae_record" {
-            return Some(if v["runtime"] == "trae-cn" {
-                "trae-cn"
-            } else {
-                "trae"
-            });
-        }
         if v["format"] == "antigravity-cli-text-turn-v1" || antigravity_cli::native_step(&v) {
             return Some("antigravity-cli");
         }
@@ -1422,8 +1354,6 @@ mod tests {
         let want: &[(&str, Capability, &str)] = &[
             ("claude-code", Capability::Resumable, "claude-code"),
             ("codex", Capability::Resumable, "codex"),
-            ("trae", Capability::ExportOnly, "trae"),
-            ("trae-cn", Capability::ExportOnly, "trae"),
             // A Cursor transcript is a projection (the truth is an encrypted protobuf in
             // state.vscdb); it goes in, never out.
             ("cursor", Capability::ImportOnly, "cursor"),
@@ -1437,7 +1367,6 @@ mod tests {
             ("hermes", Capability::Resumable, "hermes"),
             ("openclaw", Capability::Resumable, "openclaw"),
             ("workbuddy", Capability::Resumable, "workbuddy"),
-            ("doubao-work", Capability::ImportOnly, "doubao-work"),
             ("gemini-cli", Capability::Resumable, "gemini-cli"),
             ("pi", Capability::Resumable, "pi"),
             (
@@ -1490,10 +1419,7 @@ mod tests {
                 "antigravity-cli",
                 "antigravity-ide",
                 "claude-desktop",
-                "cursor",
-                "doubao-work",
-                "trae",
-                "trae-cn"
+                "cursor"
             ]
         );
         // The union == every registered adapter, none missing.
@@ -1501,7 +1427,7 @@ mod tests {
     }
 
     /// installable is a projection of capability (§4.2), not a second hand-written switch.
-    /// Import-only sources cannot be installation targets.
+    /// Cursor (ImportOnly) is the only one that cannot be installed into, and this pins that gate.
     #[test]
     fn installable_is_derived_from_capability() {
         for a in all() {

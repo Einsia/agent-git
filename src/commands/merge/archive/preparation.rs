@@ -1518,7 +1518,6 @@ mod tests {
             let output = std::process::Command::new(std::env::current_exe().unwrap())
                 .args(["--exact", "commands::merge::archive::preparation::tests::preparation_actual_codex_install_and_live_readback_keep_log_only_evidence_out", "--nocapture"])
                 .env(CHILD, "1").env("HOME", home.path()).env("CODEX_HOME", home.path().join(".codex"))
-                .env("PATH", crate::adapter::codex_test_fixture::path())
                 .env("AGIT_HOME", home.path().join(".agit")).output().unwrap();
             assert!(
                 output.status.success(),

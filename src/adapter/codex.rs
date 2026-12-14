@@ -1455,7 +1455,7 @@ impl Adapter for Codex {
     fn install(&self, content: &str, new_id: &str, cwd: &Path) -> Result<Installed> {
         let cwd = std::path::absolute(cwd)?;
         #[cfg(feature = "cli")]
-        let localized = super::codex_provider::localize(content, &cwd)?;
+        let localized = super::codex_provider::localize(content, &cwd);
         #[cfg(feature = "cli")]
         let content = localized.as_deref().unwrap_or(content);
         // Write into today's date directory. The date itself does not matter — Codex scans
@@ -2574,13 +2574,12 @@ mod tests {
         use super::super::native_snapshot::{Limits, Source, lookup_codex_rollout_in};
 
         let home = tempfile::tempdir().unwrap();
-        let canonical_home = home.path().canonicalize().unwrap();
         let thread = "70707070-7070-4070-8070-707070707070";
         let segment = "80808080-8080-4080-8080-808080808080";
         let fork = "90909090-9090-4090-8090-909090909090";
-        let root_path = rollout_path(&canonical_home, thread);
-        let segment_path = rollout_path(&canonical_home, &format!("{thread}_{segment}"));
-        let fork_path = rollout_path(&canonical_home, fork);
+        let root_path = rollout_path(home.path(), thread);
+        let segment_path = rollout_path(home.path(), &format!("{thread}_{segment}"));
+        let fork_path = rollout_path(home.path(), fork);
         std::fs::create_dir_all(root_path.parent().unwrap()).unwrap();
         let root_header = header(thread, 0, None);
         let kept = record(1, "user", "kept");
@@ -2603,7 +2602,7 @@ mod tests {
             };
             let captured =
                 capture_lineage_with_lookup(&source, Limits::default(), full, |id, limits| {
-                    lookup_codex_rollout_in(&canonical_home, id, limits)
+                    lookup_codex_rollout_in(home.path(), id, limits)
                 })
                 .unwrap();
             if full {
@@ -2615,7 +2614,7 @@ mod tests {
                         plain_stop_source(
                             id,
                             super::super::native_snapshot::codex_carrier_in(
-                                &canonical_home,
+                                home.path(),
                                 id,
                                 limits,
                             )?,
@@ -2631,7 +2630,7 @@ mod tests {
                     lineage_stream::visit_with_lookup(
                         &source,
                         true,
-                        |id, limits| lookup_codex_rollout_in(&canonical_home, id, limits),
+                        |id, limits| lookup_codex_rollout_in(home.path(), id, limits),
                         |line| {
                             streamed.extend_from_slice(line);
                             Ok(())
@@ -2649,7 +2648,7 @@ mod tests {
                             ..Limits::default()
                         },
                         true,
-                        |id, limits| lookup_codex_rollout_in(&canonical_home, id, limits),
+                        |id, limits| lookup_codex_rollout_in(home.path(), id, limits),
                     )
                     .unwrap_err();
                     use crate::adapter::native_snapshot::{Limit, Stage, Unavailable};
@@ -3192,7 +3191,7 @@ mod tests {
         );
         assert_eq!(
             first["payload"]["model_provider"], "openai",
-            "portable rendering uses a placeholder; installation binds the target provider"
+            "openai is hard-coded; a non-openai backend is overridden at launch with -c"
         );
     }
 

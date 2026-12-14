@@ -69,10 +69,6 @@ pub struct Args {
     /// Proceed despite an active instance on the same branch (final arbitration is still content continuity / CAS at commit time).
     #[arg(long)]
     pub force: bool,
-
-    /// Register user PNG images online in Trae before restoring; requires the target app stopped.
-    #[arg(long, requires = "as_runtime")]
-    pub register_images: bool,
 }
 
 /// What one resume produces, for fork/run to compose with.
@@ -103,10 +99,6 @@ pub(crate) fn run_when_ready<T>(
     hub_check: HubCheck,
     ready: impl FnOnce() -> T,
 ) -> CmdResult {
-    anyhow::ensure!(
-        !args.register_images || matches!(args.as_runtime.as_deref(), Some("trae" | "trae-cn")),
-        "--register-images requires --as trae or --as trae-cn"
-    );
     let cwd_now = std::env::current_dir()?;
 
     // No argument + someone sitting at a terminal = hand over to the resident Sessions screen.
@@ -2765,11 +2757,7 @@ fn materialize_and_resume(
             locked_supersede.push((guard, current));
         }
     }
-    let (installed, lossy) = if args.register_images {
-        crate::domain::install::install_saved_with_registered_images(&saved, to, cwd)?
-    } else {
-        crate::domain::install::install_saved(&saved, to, cwd)?
-    };
+    let (installed, lossy) = crate::domain::install::install_saved(&saved, to, cwd)?;
 
     // Registration: the new instance's baseline = the byte count and hash of the materialized
     // file at this moment; the identity is injected as `AGIT_SESSION`.
@@ -4064,17 +4052,12 @@ mod tests {
             None,
         )
         .unwrap();
-        assert!(cx.contains("codex resume ABC --cd '/w'"), "{cx}");
-        assert!(cx.ends_with(" 'merge it')"), "{cx}");
+        assert!(cx.contains("codex resume ABC --cd '/w' 'merge it'"), "{cx}");
         // The workspace remains explicit when no opening prompt is supplied.
         let bare =
             super::native_resume_cmd("codex", "ABC", Path::new("/w"), "me/r", "b", None, None)
                 .unwrap();
-        assert!(bare.contains("codex resume ABC --cd '/w'"), "{bare}");
-        assert!(
-            bare.ends_with("'/w')") || bare.ends_with("--no-daemon)"),
-            "{bare}"
-        );
+        assert!(bare.ends_with("codex resume ABC --cd '/w')"), "{bare}");
     }
 
     /// A prompt always carries quotes (`agit merge summary -m "..."`) and newlines — this

@@ -222,16 +222,20 @@ impl Delivery {
             branch,
             redactor,
         } = snapshot;
-        let limit = super::super::privacy_envelope::MAX_PRIVATE_BYTES;
+        let limit = super::super::privacy_publication::MAX_INPUT_BYTES;
         let (log, view) = if metadata.is_session_line() {
             super::super::storage::materialize_pair_local(source.root(), oid, limit, limit)?
         } else {
             (String::new(), String::new())
         };
+        let mut projection = PublicationSnapshot::capture(source, &log, &view, metadata)?.project(
+            policy,
+            aliases,
+            Some(branch),
+            redactor,
+        )?;
         let target = self.metadata(metadata)?;
-        let (mut files, report) =
-            PublicationSnapshot::capture_delivery(source, &log, &view, metadata)?
-                .project_delivery(policy, aliases, Some(branch), redactor, &target.session)?;
+        let mut files = projection.prepare_git(&target.session)?;
         let mut public: Meta = serde_json::from_slice(&files[meta::FILE])?;
         public.committer_account = target.committer_account.clone();
         public.session_privacy = target.session_privacy;
@@ -288,7 +292,10 @@ impl Delivery {
         };
         let body =
             attributed_commit_body(&tree, parents, &original, target.committer_account.as_ref())?;
-        Ok((write_object(destination, "commit", &body)?, report))
+        Ok((
+            write_object(destination, "commit", &body)?,
+            projection.report().clone(),
+        ))
     }
 }
 

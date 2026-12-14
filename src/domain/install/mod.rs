@@ -30,18 +30,6 @@ use crate::adapter::{self, Installed};
 use std::path::Path;
 
 mod protocol_ids;
-#[cfg(feature = "cli")]
-mod trae_images;
-
-/// Explicit online image registration into the selected native Trae product.
-#[cfg(feature = "cli")]
-pub fn install_saved_with_registered_images(
-    envelopes: &str,
-    target: &str,
-    cwd: &Path,
-) -> Result<(Installed, bool)> {
-    trae_images::install_saved(envelopes, target, cwd)
-}
 pub(crate) use protocol_ids::repair as repair_protocol_ids;
 #[cfg(feature = "cli")]
 pub(crate) use protocol_ids::{
@@ -94,7 +82,6 @@ pub fn install(
     let src = adapter::get(source_rt)?;
     let ir = src.parse_for_replay(content)?;
     let details = adapter::enrich::tool_details(src.format(), content, &ir);
-    details.ensure_image_target(dst.format())?;
     let rendered = dst.render_with(&ir, &new_id, cwd, &details)?;
     Ok((dst.install(&rendered, &new_id, cwd)?, true))
 }

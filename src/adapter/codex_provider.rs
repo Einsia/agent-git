@@ -7,7 +7,6 @@ use std::path::Path;
 use std::time::Duration;
 
 const CONFIG_TIMEOUT: Duration = Duration::from_secs(5);
-const INSTALL_CONFIG_TIMEOUT: Duration = Duration::from_secs(20);
 const MAX_CONFIG_FRAMES: usize = 128;
 const MAX_HEADER_BYTES: u64 = 8 * 1024 * 1024;
 
@@ -69,39 +68,24 @@ fn localize_with(
 /// Only an unregistered display label is localized; configured provider identifiers are opaque.
 /// A header agit wrote names a placeholder provider, and Codex refuses to open a rollout whose
 /// header provider differs from the configured one, so that header takes the configured provider.
-pub(super) fn localize(content: &str, cwd: &Path) -> crate::Result<Option<String>> {
-    let Some((_, value)) = header(content) else {
-        return Ok(None);
-    };
+pub(super) fn localize(content: &str, cwd: &Path) -> Option<String> {
+    let (_, value) = header(content)?;
     if !synthesized(&value)
         && value
             .pointer("/payload/model_provider")
             .and_then(Value::as_str)
             != Some("OpenAI")
     {
-        return Ok(None);
+        return None;
     }
-    let config = registered(cwd, None, INSTALL_CONFIG_TIMEOUT);
-    installation_provider(content, config.as_ref())
-}
-
-fn installation_provider(
-    content: &str,
-    config: Option<&NativeConfig>,
-) -> crate::Result<Option<String>> {
-    if header(content).is_some_and(|(_, value)| synthesized(&value)) {
-        anyhow::ensure!(
-            config
-                .and_then(|config| config.configured.as_deref())
-                .is_some(),
-            "cannot determine the target Codex model provider; check the target CODEX_HOME configuration before installing the converted session"
-        );
-    }
-    Ok(localize_with(
+    let config = registered(cwd, None);
+    localize_with(
         content,
-        config.and_then(|config| config.registered),
-        config.and_then(|config| config.configured.as_deref()),
-    ))
+        config.as_ref().and_then(|config| config.registered),
+        config
+            .as_ref()
+            .and_then(|config| config.configured.as_deref()),
+    )
 }
 
 fn rollout_provider(sid: &str, cwd: &Path) -> Option<String> {
@@ -131,7 +115,7 @@ pub(crate) fn resume_override(sid: &str, cwd: &Path) -> Option<String> {
     if rollout_provider(sid, cwd)?.is_empty() {
         return None;
     }
-    registered(cwd, Some(sid), CONFIG_TIMEOUT)?.resume_provider
+    registered(cwd, Some(sid))?.resume_provider
 }
 
 fn registry_response(response: &Value) -> Option<bool> {
@@ -150,11 +134,11 @@ fn configured_provider(response: &Value) -> Option<String> {
     if response.get("error").is_some() {
         return None;
     }
-    match response.pointer("/result/config/model_provider")? {
-        Value::Null => Some("openai".to_owned()),
-        Value::String(provider) if !provider.is_empty() => Some(provider.clone()),
-        _ => None,
-    }
+    response
+        .pointer("/result/config/model_provider")?
+        .as_str()
+        .filter(|provider| !provider.is_empty())
+        .map(str::to_owned)
 }
 
 fn metadata_provider(response: &Value, sid: &str) -> Option<String> {
@@ -247,14 +231,10 @@ async fn read_registry(proc: &mut Proc, cwd: &Path, sid: Option<&str>) -> Option
     })
 }
 
-async fn registered_async(
-    cwd: &Path,
-    sid: Option<&str>,
-    timeout: Duration,
-) -> Option<NativeConfig> {
+async fn registered_async(cwd: &Path, sid: Option<&str>) -> Option<NativeConfig> {
     let cwd = cwd.to_path_buf();
     let mut proc = Proc::spawn("codex", &["app-server".into()], &cwd, &[]).ok()?;
-    let registered = tokio::time::timeout(timeout, read_registry(&mut proc, &cwd, sid))
+    let registered = tokio::time::timeout(CONFIG_TIMEOUT, read_registry(&mut proc, &cwd, sid))
         .await
         .ok()
         .flatten();
@@ -263,7 +243,7 @@ async fn registered_async(
     registered
 }
 
-fn registered(cwd: &Path, sid: Option<&str>, timeout: Duration) -> Option<NativeConfig> {
+fn registered(cwd: &Path, sid: Option<&str>) -> Option<NativeConfig> {
     // Installation can run inside an async supervisor; a separate runtime avoids nested polling.
     std::thread::scope(|scope| {
         std::thread::Builder::new()
@@ -272,7 +252,7 @@ fn registered(cwd: &Path, sid: Option<&str>, timeout: Duration) -> Option<Native
                     .enable_all()
                     .build()
                     .ok()?;
-                runtime.block_on(registered_async(cwd, sid, timeout))
+                runtime.block_on(registered_async(cwd, sid))
             })
             .ok()?
             .join()
@@ -307,54 +287,6 @@ mod tests {
         assert!(localize_with(&original, Some(true), None).is_none());
         assert!(localize_with(&original, None, None).is_none());
         assert_eq!(header_provider(&original).as_deref(), Some("OpenAI"));
-    }
-
-    /// Converted sessions bind to effective target configuration before Codex indexes the header.
-    #[test]
-    fn converted_installation_requires_target_provider_and_preserves_messages() {
-        let original = transcript("\"openai\"");
-        let (range, mut metadata) = header(&original).unwrap();
-        metadata["payload"]["originator"] = json!("agit");
-        let mut converted = original.clone();
-        converted.replace_range(range, &serde_json::to_string(&metadata).unwrap());
-        assert!(installation_provider(&converted, None).is_err());
-        let mut config = NativeConfig {
-            registered: Some(false),
-            configured: None,
-            resume_provider: None,
-        };
-        assert!(installation_provider(&converted, Some(&config)).is_err());
-        for provider in ["custom", "openai", "provider with quotes \"and spaces\""] {
-            config.configured = Some(provider.into());
-            let localized = installation_provider(&converted, Some(&config))
-                .unwrap()
-                .unwrap_or_else(|| converted.clone());
-            assert_eq!(header_provider(&localized).as_deref(), Some(provider));
-            assert_eq!(
-                localized.split_once('\n').unwrap().1,
-                converted.split_once('\n').unwrap().1
-            );
-        }
-        let default_response = json!({"result":{"config":{
-            "model_provider":null,"model_providers":{}
-        }}});
-        config.configured = configured_provider(&default_response);
-        let installed = installation_provider(&converted, Some(&config))
-            .unwrap()
-            .unwrap_or_else(|| converted.clone());
-        assert_eq!(header_provider(&installed).as_deref(), Some("openai"));
-        assert_eq!(installed, converted);
-        for invalid in [
-            json!({}),
-            json!({"result":{"config":{}}}),
-            json!({"result":{"config":{"model_provider":""}}}),
-            json!({"result":{"config":{"model_provider":7}}}),
-            json!({"error":{"code":-1},"result":{"config":{"model_provider":null}}}),
-        ] {
-            config.configured = configured_provider(&invalid);
-            assert!(installation_provider(&converted, Some(&config)).is_err());
-        }
-        assert!(installation_provider(&original, None).unwrap().is_none());
     }
 
     #[test]
