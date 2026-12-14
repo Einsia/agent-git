@@ -36,9 +36,13 @@ pub(crate) mod codex_ownership;
 #[cfg(feature = "cli")]
 pub(crate) mod codex_provider;
 pub(crate) mod codex_rollout;
+#[cfg(test)]
+#[path = "../../tests/support/codex_config_fixture.rs"]
+pub(crate) mod codex_test_fixture;
 mod codex_titles;
 pub mod cursor;
 pub mod detail;
+pub mod doubao_work;
 pub mod enrich;
 pub mod gemini_cli;
 pub mod hermes;
@@ -1239,6 +1243,13 @@ pub fn infer_runtime(text: &str) -> Option<&'static str> {
         let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else {
             continue;
         };
+        if v["kind"]
+            .as_str()
+            .is_some_and(|kind| kind.starts_with("doubao."))
+            && v["session_id"].is_string()
+        {
+            return Some("doubao-work");
+        }
         if v["type"] == "trae_session" || v["type"] == "trae_record" {
             return Some(if v["runtime"] == "trae-cn" {
                 "trae-cn"
@@ -1426,6 +1437,7 @@ mod tests {
             ("hermes", Capability::Resumable, "hermes"),
             ("openclaw", Capability::Resumable, "openclaw"),
             ("workbuddy", Capability::Resumable, "workbuddy"),
+            ("doubao-work", Capability::ImportOnly, "doubao-work"),
             ("gemini-cli", Capability::Resumable, "gemini-cli"),
             ("pi", Capability::Resumable, "pi"),
             (
@@ -1479,6 +1491,7 @@ mod tests {
                 "antigravity-ide",
                 "claude-desktop",
                 "cursor",
+                "doubao-work",
                 "trae",
                 "trae-cn"
             ]
@@ -1488,7 +1501,7 @@ mod tests {
     }
 
     /// installable is a projection of capability (§4.2), not a second hand-written switch.
-    /// Cursor (ImportOnly) is the only one that cannot be installed into, and this pins that gate.
+    /// Import-only sources cannot be installation targets.
     #[test]
     fn installable_is_derived_from_capability() {
         for a in all() {

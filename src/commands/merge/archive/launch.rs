@@ -401,6 +401,7 @@ mod tests {
             command.args(["--exact", "commands::merge::archive::launch::tests::file_launch_checks_both_frozen_refs_and_keeps_failed_spawn_cancellable", "--nocapture"])
                 .env(CHILD, "1").env("HOME", home.path()).env("USERPROFILE", home.path())
                 .env("CODEX_HOME", home.path().join(".codex")).env("AGIT_HOME", home.path().join("agit"))
+                .env("PATH", crate::adapter::codex_test_fixture::path())
                 .env("AGIT_SECRETS_KEYSTORE", if cfg!(windows) { "os" } else { "file" });
             for name in archive_history::GIT_ROUTING_ENV {
                 command.env_remove(name);
@@ -512,6 +513,7 @@ mod tests {
             command.args(["--exact", "commands::merge::archive::launch::tests::launch_rechecks_retained_authority_and_leaves_failures_cancellable", "--nocapture"])
                 .env(CHILD, "1").env("HOME", home.path()).env("USERPROFILE", home.path())
                 .env("CODEX_HOME", home.path().join(".codex")).env("AGIT_HOME", home.path().join("agit"))
+                .env("PATH", crate::adapter::codex_test_fixture::path())
                 .env("AGIT_SECRETS_KEYSTORE", if cfg!(windows) { "os" } else { "file" });
             for name in archive_history::GIT_ROUTING_ENV {
                 command.env_remove(name);

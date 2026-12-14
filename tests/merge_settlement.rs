@@ -3,6 +3,9 @@
 #[path = "support/lab_env.rs"]
 mod lab_env;
 
+#[path = "support/codex_config_fixture.rs"]
+mod codex_config_fixture;
+
 use lab_env::LabEnv;
 use std::{
     fs,
@@ -868,6 +871,13 @@ impl ArchiveTerminal {
                 script.push_str("exec \"$ARCHIVE_TEST_EXECUTABLE\" --exact file_merge_runtime_probe --nocapture\n");
             } else {
                 script.push_str("exit \"$ARCHIVE_EXIT_CODE\"\n");
+            }
+            if runtime == "codex" {
+                script = script.replacen(
+                    "#!/bin/sh\n",
+                    &format!("#!/bin/sh\n{}", codex_config_fixture::SHELL_CONFIG),
+                    1,
+                );
             }
             fs::write(&shim, script).unwrap();
             fs::set_permissions(&shim, fs::Permissions::from_mode(0o700)).unwrap();

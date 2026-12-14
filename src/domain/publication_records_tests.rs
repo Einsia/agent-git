@@ -1,6 +1,40 @@
 use super::*;
 use serde_json::json;
 
+/// Native private metadata must be trimmed before a record is accepted as conversation.
+#[test]
+fn doubao_publication_strips_private_metadata_and_republishes_stably() {
+    let native = json!({
+        "kind":"doubao.message", "session_id":"scoped",
+        "raw":{
+            "conversation_id":"123", "message_id":"m", "user_type":1,
+            "index_in_conv":1,
+            "content_block":[{
+                "block_type":10000,
+                "content":{"text_block":{"text":"asked"}}, "is_finish":true
+            }],
+            "ext":{"private":"not-public"}
+        }
+    });
+    assert!(RUNTIMES.contains(&"doubao-work"));
+    assert_eq!(class("doubao-work", &native), RecordClass::RuntimeContext);
+    let kept = published("doubao-work", &native).expect("the person's text is published");
+    assert!(kept.to_string().contains("asked"));
+    assert!(!kept.to_string().contains("not-public"));
+    assert_republishes("doubao-work", &kept);
+    for kind in ["doubao.header", "doubao.request_snapshot"] {
+        assert!(
+            published(
+                "doubao-work",
+                &json!({
+                    "kind":kind, "session_id":"scoped", "raw":{"private":"not-public"}
+                })
+            )
+            .is_none()
+        );
+    }
+}
+
 const CLAUDE_MD: &str = "CANARY-PROJECT-CLAUDE-MD-7f3a";
 const MEMORY_MD: &str = "CANARY-AUTO-MEMORY-MD-91c2";
 const AGENTS_MD: &str = "CANARY-PROJECT-AGENTS-MD-4be8";
@@ -635,6 +669,26 @@ fn every_runtime_keeps_its_replies_and_tools_and_withholds_unmarked_user_message
         (
             "workbuddy",
             json!({"type":"session_info","cwd":"/work"}),
+            RuntimeContext,
+        ),
+        (
+            "doubao-work",
+            json!({"kind":"doubao.message","session_id":"s","raw":{"user_type":2,"content_block":[{"content":{"text_block":{"text":"done"}}}]}}),
+            Conversation,
+        ),
+        (
+            "doubao-work",
+            json!({"kind":"doubao.api_message","session_id":"s","raw":{"role":"assistant","content":[{"type":"text","text":"done"}]}}),
+            Conversation,
+        ),
+        (
+            "doubao-work",
+            json!({"kind":"doubao.tool_call","session_id":"s","raw":{"call_id":"c","name":"read","input":{}}}),
+            Conversation,
+        ),
+        (
+            "doubao-work",
+            json!({"kind":"doubao.evidence","session_id":"s","raw":{"data":"private"}}),
             RuntimeContext,
         ),
     ];

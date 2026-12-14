@@ -1086,6 +1086,7 @@ impl Projector<'_> {
     fn native_message(&self, record: &Envelope) -> Option<(String, Vec<Value>)> {
         let value = &record.content;
         match record.source.as_str() {
+            "doubao-work" => crate::adapter::doubao_work::native_message(value),
             "trae" | "trae-cn" => crate::adapter::trae::publication_message(value),
             // Words absorbed into a running turn, as publication reduced the record: only an
             // absorbed prompt reaches here, its content already through the block rule.
@@ -2393,6 +2394,38 @@ mod tests {
     use base64::{Engine as _, engine::general_purpose::STANDARD};
     use crypto_box::SecretKey;
     use serde_json::json;
+    /// Projection carries the person's text without copying private native metadata.
+    #[test]
+    fn doubao_projection_keeps_user_text_without_private_ext() {
+        let session = format!("agit-{}", "d".repeat(40));
+        let raw = json!({
+            "kind":"doubao.message", "session_id":"scoped",
+            "raw":{
+                "conversation_id":"123", "message_id":"m", "user_type":1,
+                "index_in_conv":1,
+                "content_block":[{
+                    "block_type":10000,
+                    "content":{"text_block":{"text":"asked"}}, "is_finish":true
+                }],
+                "ext":{"private":"not-public"}
+            }
+        });
+        let log = transcript::wrap_lines(&format!("{raw}\n"), "doubao-work", &session);
+        let projection = project_session(
+            &PrivacyPolicy::default(),
+            &mut PathAliasStore::default(),
+            None,
+            &log,
+            &log,
+            &Meta::new(session, "doubao-work".into(), String::new()),
+            &Redactor::new(Default::default()),
+        )
+        .unwrap();
+        assert!(!projection.log().contains("not-public"));
+        let records = storage::parse_envelopes(projection.log()).unwrap();
+        assert_eq!(records[0].content["message"]["role"], "user");
+        assert_eq!(records[0].content["message"]["content"][0]["text"], "asked");
+    }
 
     /// The frozen projection, which share and `export --privacy` use, judges each record alone,
     /// so it refuses a session holding Gemini CLI records rather than publish every copy of a

@@ -14,6 +14,9 @@
 #[path = "support/stop_requests.rs"]
 mod stop_requests;
 
+#[path = "support/codex_config_fixture.rs"]
+mod codex_config_fixture;
+
 use agit::domain::repo::Repo;
 use std::io::{Read as _, Write as _};
 use std::process::{Command, Stdio};
@@ -282,7 +285,7 @@ impl Lab {
         c.args(args)
             .current_dir(&self.work)
             .env_clear()
-            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+            .env("PATH", codex_config_fixture::path())
             .env("HOME", &self.home)
             .env("AGIT_HOME", &self.agit_home)
             .env("AGIT_HUB_URL", &self.hub)
@@ -3511,6 +3514,16 @@ fn interactive_merge_launches_for_diverged_tracking_after_settlement() {
     fs::write(
         &runtime,
         "#!/bin/sh\nprintf '%s\\0' \"$AGIT_SESSION\" \"$AGIT_MERGE_TX\" \"yes=${AGIT_YES-}\" \"$@\" > \"$AGIT_TEST_MERGE_LAUNCH\"\nprintf '%s' \"$AGIT_MERGE_GENERATION\" > \"$AGIT_TEST_MERGE_LAUNCH.generation\"\n",
+    )
+    .unwrap();
+    let script = fs::read_to_string(&runtime).unwrap();
+    fs::write(
+        &runtime,
+        script.replacen(
+            "#!/bin/sh\n",
+            &format!("#!/bin/sh\n{}", codex_config_fixture::SHELL_CONFIG),
+            1,
+        ),
     )
     .unwrap();
     fs::set_permissions(&runtime, fs::Permissions::from_mode(0o755)).unwrap();
