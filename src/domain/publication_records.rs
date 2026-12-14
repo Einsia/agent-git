@@ -53,13 +53,10 @@ pub const RUNTIMES: &[&str] = &[
     "hermes",
     "openclaw",
     "workbuddy",
-    "trae",
-    "trae-cn",
     "gemini-cli",
     "antigravity-cli",
     "antigravity-ide",
     "pi",
-    "doubao-work",
 ];
 
 /// The runtimes whose user messages are published with only the request inside their
@@ -272,12 +269,10 @@ impl Classifier {
                 hermes(record, self.hermes_local)
             }
             "openclaw" => openclaw(record),
-            "trae" | "trae-cn" => crate::adapter::trae::published(content),
             "workbuddy" => workbuddy(record),
             "gemini-cli" => gemini(record),
             "antigravity-cli" | "antigravity-ide" => agy(content),
             "pi" => pi(record),
-            "doubao-work" => crate::adapter::doubao_work::published_record(content),
             _ => None,
         }
     }

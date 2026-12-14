@@ -1,2 +1,0 @@
-{"type": "tool_call", "tool_call_id": "unowned", "name": "Read", "input": {"path": "synthetic.txt"}}
-{"type": "tool_result", "tool_call_id": "unowned", "output": "PRIVATE-UNASSOCIATED-RESULT"}

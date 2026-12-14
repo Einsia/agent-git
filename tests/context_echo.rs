@@ -3,9 +3,6 @@
 #[path = "support/lab_env.rs"]
 mod lab_env;
 
-#[path = "support/codex_config_fixture.rs"]
-mod codex_config_fixture;
-
 use agit::domain::{meta, repo::Repo, storage, transcript};
 use lab_env::LabEnv;
 use serde_json::Value;
@@ -90,7 +87,7 @@ impl Lab {
         let mut command = Command::new(program);
         command
             .env_clear_local()
-            .env("PATH", codex_config_fixture::path())
+            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
             .env("HOME", &self.home)
             .env("AGIT_HOME", &self.store)
             .env("AGIT_HUB_URL", "http://127.0.0.1:1")

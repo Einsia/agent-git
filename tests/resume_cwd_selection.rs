@@ -1,9 +1,6 @@
 #[path = "support/lab_env.rs"]
 mod lab_env;
 
-#[path = "support/codex_config_fixture.rs"]
-mod codex_config_fixture;
-
 use agit::domain::{meta, repo::Repo, storage, transcript};
 use lab_env::LabEnv;
 use std::collections::BTreeMap;
@@ -95,7 +92,7 @@ impl Lab {
         let mut command = Command::new(program);
         command
             .env_clear_local()
-            .env("PATH", codex_config_fixture::path())
+            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
             .env("HOME", &self.home)
             .env("USERPROFILE", &self.home)
             .env("CLAUDE_CONFIG_DIR", self.home.join(".claude"))
@@ -156,7 +153,7 @@ impl Lab {
         let mut command = portable_pty::CommandBuilder::new(env!("CARGO_BIN_EXE_agit"));
         command.env_clear();
         for (name, value) in [
-            ("PATH", codex_config_fixture::path()),
+            ("PATH", std::env::var_os("PATH").unwrap_or_default()),
             ("HOME", self.home.clone().into_os_string()),
             (
                 "CLAUDE_CONFIG_DIR",

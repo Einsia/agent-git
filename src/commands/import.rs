@@ -84,10 +84,6 @@ pub struct Args {
     #[arg(value_name = "session")]
     pub session: Option<String>,
 
-    /// Import one validated offline Doubao Work bundle into an explicit destination.
-    #[arg(long, value_name = "directory", requires_all = ["from", "repo", "independent"], conflicts_with_all = ["session", "link_only", "privacy", "propose_lineage", "onto", "max_executions"])]
-    pub bundle: Option<PathBuf>,
-
     /// Adopt into this agent — the first version lands under this name
     #[arg(short = 'n', long = "name", value_name = "agent")]
     pub name: Option<String>,
@@ -187,41 +183,6 @@ fn spelled_destination(raw: &str) -> String {
 }
 
 pub fn run_with_output(mut args: Args, json: bool) -> CmdResult {
-    let observation = match &args.bundle {
-        Some(path) => {
-            anyhow::ensure!(
-                args.from.as_deref().map(adapter::normalize).transpose()? == Some("doubao-work"),
-                "--bundle requires --from doubao-work"
-            );
-            anyhow::ensure!(
-                args.independent
-                    && !args.link_only
-                    && !args.privacy
-                    && !args.propose_lineage
-                    && args.onto.is_none()
-                    && args.max_executions.is_none()
-                    && args.session.is_none(),
-                "--bundle requires an independent offline import"
-            );
-            let destination = crate::commands::target::parse(
-                args.repo
-                    .as_deref()
-                    .context("--bundle requires an explicit --into destination")?,
-            )?;
-            anyhow::ensure!(
-                destination
-                    .repo
-                    .as_deref()
-                    .is_some_and(|repo| super::parse_slug(repo).is_ok())
-                    && (destination.base.is_some() || args.branch.is_some()),
-                "--bundle requires an explicit owner/repo and branch"
-            );
-            let observation = crate::adapter::doubao_work::load_bundle(path)?;
-            args.session = Some(observation.id.clone());
-            Some(observation)
-        }
-        None => None,
-    };
     args.repo = args.repo.as_deref().map(spelled_destination);
     if args.propose_lineage {
         return lineage::preview(&args, json);
@@ -234,11 +195,7 @@ pub fn run_with_output(mut args: Args, json: bool) -> CmdResult {
         return Ok(ExitCode::Usage);
     }
     let mut args = args;
-    let mut selected = observation.as_ref().map(|observation| Found {
-        runtime: "doubao-work",
-        session_id: observation.id.clone(),
-        cwd: None,
-    });
+    let mut selected = None;
     // A bare import is a request to choose, not a request to guess. The TUI fills in the same
     // explicit session and destination arguments the command accepts, then leaves the alternate
     // screen before this function reaches any precondition or write below. Explicit lineage
@@ -555,10 +512,6 @@ pub fn run_with_output(mut args: Args, json: bool) -> CmdResult {
         println!("{}", ui::dim(&notice));
     }
 
-    if let Some(observation) = &observation {
-        observation.materialize()?;
-    }
-
     // ── 4. Adoption: write the link ──
     let destination_label = prepared
         .as_ref()
@@ -629,7 +582,7 @@ pub fn run_with_output(mut args: Args, json: bool) -> CmdResult {
             &namespace,
             &owner,
             landing.repo_dir(),
-            !other_conversation && observation.is_none(),
+            !other_conversation,
             args.milestone
                 .clone()
                 .map(|text| (text, args.milestone_turn)),
@@ -647,19 +600,6 @@ pub fn run_with_output(mut args: Args, json: bool) -> CmdResult {
     {
         landing.rollback();
         restore_attached();
-    }
-    if matches!(outcome, Ok(ExitCode::Ok))
-        && let Some(observation) = &observation
-    {
-        if json {
-            println!(
-                "{}",
-                serde_json::json!({"source":"doubao-work", "observation_id":observation.id, "coverage":observation.coverage})
-            );
-        } else {
-            println!("Doubao observation: {}", observation.id);
-            println!("Coverage: {}", observation.coverage);
-        }
     }
     super::setup::presence::after(outcome)
 }
@@ -701,7 +641,6 @@ fn warn_other_conversation(runtime: &str, session_id: &str) -> bool {
 /// disappear into a screen that cannot represent it.
 fn wants_tui(args: &Args) -> bool {
     args.session.is_none()
-        && args.bundle.is_none()
         && args.name.is_none()
         && args.from.is_none()
         && !args.link_only
@@ -2654,195 +2593,6 @@ mod tests {
     struct W {
         #[command(flatten)]
         a: super::Args,
-    }
-
-    /// Bundle imports require explicit placement and survive the ordinary recording path.
-    #[test]
-    fn doubao_bundle_import_records_private_carrier_and_public_history() {
-        if crate::rc::in_isolated_test(
-            "commands::import::tests::doubao_bundle_import_records_private_carrier_and_public_history",
-        ) {
-            return;
-        }
-        let home = tempfile::tempdir().unwrap();
-        let workspace = home.path().join("workspace");
-        std::fs::create_dir_all(&workspace).unwrap();
-        // SAFETY: this test runs alone in its child process.
-        unsafe {
-            for variable in [
-                "AGIT_SESSION",
-                "AGIT_LOCAL_AGENT_ID",
-                "AGIT_AUTH_TOKEN",
-                "AGIT_TOKEN",
-                "CLAUDE_SESSION_ID",
-                "CODEX_THREAD_ID",
-            ] {
-                std::env::remove_var(variable);
-            }
-            std::env::set_var("AGIT_HOME", home.path().join("agit"));
-            std::env::set_var("HOME", home.path());
-            std::env::set_var("USERPROFILE", home.path());
-            std::env::set_var("AGIT_HUB_URL", "http://127.0.0.1:1");
-            std::env::set_var("GIT_CONFIG_NOSYSTEM", "1");
-            std::env::set_var(
-                "GIT_CONFIG_GLOBAL",
-                if cfg!(windows) { "NUL" } else { "/dev/null" },
-            );
-            std::env::set_var("GIT_AUTHOR_NAME", "Synthetic Author");
-            std::env::set_var("GIT_AUTHOR_EMAIL", "synthetic@example.invalid");
-            std::env::set_var("GIT_COMMITTER_NAME", "Synthetic Author");
-            std::env::set_var("GIT_COMMITTER_EMAIL", "synthetic@example.invalid");
-        }
-        std::env::set_current_dir(&workspace).unwrap();
-        crate::domain::privacy::worker::check_in_process();
-        use crate::infra::credentials::{self, HubCredential};
-        credentials::save_at(
-            &config::credentials_path("http://127.0.0.1:1").unwrap(),
-            &HubCredential {
-                account_id: None,
-                username: "alice".into(),
-                email: None,
-                hub: Some("http://127.0.0.1:1".into()),
-                access_token: "synthetic-test-access".into(),
-                access_expires_at: "2099-01-01T00:00:00Z".into(),
-                refresh_token: "synthetic-test-refresh".into(),
-                refresh_expires_at: "2099-01-01T00:00:00Z".into(),
-            },
-        )
-        .unwrap();
-        let repo_dir = config::repo_dir("alice", "doubao").unwrap();
-        let repo = Repo::init(&repo_dir).unwrap();
-        repo.git(&["config", "commit.gpgsign", "false"]).unwrap();
-        crate::domain::meta::write(repo.root(), &crate::domain::meta::Meta::new_file_line())
-            .unwrap();
-        repo.add_all().unwrap();
-        repo.commit("Synthetic file line").unwrap();
-        let source = home.path().join("bundle");
-        std::fs::create_dir(&source).unwrap();
-        crate::adapter::doubao_work::tests::fixture(&source);
-        let observation = crate::adapter::doubao_work::load_bundle(&source).unwrap();
-        let source_arg = source.to_str().unwrap();
-        let argv = [
-            "x",
-            "--bundle",
-            source_arg,
-            "--from",
-            "doubao-work",
-            "--into",
-            "alice/doubao@work",
-            "--independent",
-        ];
-        assert!(!wants_tui(&W::try_parse_from(argv).unwrap().a));
-        assert!(W::try_parse_from(["x", "--bundle", source_arg]).is_err());
-        assert!(
-            W::try_parse_from([
-                "x",
-                "--bundle",
-                source_arg,
-                "--from",
-                "doubao-work",
-                "--into",
-                "alice/doubao@work",
-                "--independent",
-                "--link-only"
-            ])
-            .is_err()
-        );
-        let original = std::fs::read(source.join("artifact.txt")).unwrap();
-        std::fs::write(source.join("artifact.txt"), b"corrupt").unwrap();
-        assert!(run_with_output(W::try_parse_from(argv).unwrap().a, false).is_err());
-        assert!(
-            !config::agit_home()
-                .unwrap()
-                .join("sources/doubao-work")
-                .exists()
-        );
-        std::fs::write(source.join("artifact.txt"), &original).unwrap();
-        assert_eq!(
-            run_with_output(W::try_parse_from(argv).unwrap().a, false).unwrap(),
-            ExitCode::Ok
-        );
-        let store = Store::at(config::store_root().unwrap());
-        let link = link::get(&store, "doubao-work", &observation.id).unwrap();
-        assert_eq!(link.branch.as_deref(), Some("work"));
-        assert_eq!(link.read().unwrap(), observation.raw);
-        let parsed = link.parse().unwrap();
-        assert_eq!(parsed.counts().prompts, 1);
-        assert_eq!(parsed.counts().tools, 1);
-        let log = crate::domain::storage::materialize_at(
-            &repo_dir,
-            "refs/heads/work",
-            crate::domain::meta::LOG_FILE,
-        )
-        .unwrap();
-        assert!(log.contains("Read the synthetic artifact."));
-        assert!(log.contains("PRIVATE-NATIVE-EXT"));
-        let commit = repo.git(&["rev-parse", "refs/heads/work"]).unwrap();
-        let (metadata, frozen_log, view) =
-            crate::domain::privacy_publication::read_snapshot(&repo, commit.trim()).unwrap();
-        let projection = crate::domain::privacy_publication::project_session(
-            &crate::domain::privacy::PrivacyPolicy::default(),
-            &mut crate::domain::privacy_paths::PathAliasStore::default(),
-            Some("work"),
-            &frozen_log,
-            &view,
-            &metadata,
-            &crate::domain::redact::Redactor::new(Default::default()),
-        )
-        .unwrap();
-        let public_log = projection.log();
-        assert!(public_log.contains("Read the synthetic artifact."));
-        assert!(!public_log.contains("PRIVATE-NATIVE-EXT"));
-        assert!(!public_log.contains("PRIVATE-TOOL-CONTEXT"));
-        assert!(!public_log.contains("AKIA4X7QZ2M5RT6VW3JH"));
-        assert_eq!(
-            std::fs::read(source.join("artifact.txt")).unwrap(),
-            original
-        );
-        let api_source = home.path().join("api-bundle");
-        std::fs::create_dir(&api_source).unwrap();
-        crate::adapter::doubao_work::tests::api_fixture(&api_source);
-        let api_observation = crate::adapter::doubao_work::load_bundle(&api_source).unwrap();
-        assert_eq!(
-            run_with_output(
-                W::try_parse_from([
-                    "x",
-                    "--bundle",
-                    api_source.to_str().unwrap(),
-                    "--from",
-                    "doubao-work",
-                    "--into",
-                    "alice/doubao@api-work",
-                    "--independent"
-                ])
-                .unwrap()
-                .a,
-                false
-            )
-            .unwrap(),
-            ExitCode::Ok
-        );
-        let api_link = link::get(&store, "doubao-work", &api_observation.id).unwrap();
-        assert_eq!(api_link.parse().unwrap().counts().prompts, 2);
-        let settled = crate::domain::storage::materialize_at(
-            &repo_dir,
-            "refs/heads/api-work",
-            crate::domain::meta::LOG_FILE,
-        )
-        .unwrap();
-        let settled_native = crate::domain::transcript::unwrap_strict(&settled).unwrap();
-        let settled_session = crate::adapter::get("doubao-work")
-            .unwrap()
-            .parse(&settled_native)
-            .unwrap();
-        assert_eq!(settled_session.counts().prompts, 1);
-        assert_eq!(settled_session.counts().tools, 0);
-        assert!(
-            !settled_session
-                .events
-                .iter()
-                .any(|event| event.text.as_deref() == Some("Pending synthetic request."))
-        );
     }
 
     /// The interface represents the bare command exactly. An option-bearing invocation stays on

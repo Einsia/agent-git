@@ -7816,7 +7816,6 @@ mod tests {
             probe_tx.send(blocked).unwrap();
             let outcome = super::super::import::run(super::super::import::Args {
                 session: Some(runtime_id.into()),
-                bundle: None,
                 name: Some("other".into()),
                 from: Some("claude-code".into()),
                 link_only: false,

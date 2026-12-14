@@ -9,9 +9,6 @@
 #[path = "support/lab_env.rs"]
 mod lab_env;
 
-#[path = "support/codex_config_fixture.rs"]
-mod codex_config_fixture;
-
 #[path = "support/stop_requests.rs"]
 mod stop_requests;
 
@@ -614,7 +611,7 @@ impl Lab {
     fn command(&self) -> Command {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_agit"));
         cmd.env_clear_local()
-            .env("PATH", codex_config_fixture::path())
+            .env("PATH", std::env::var_os("PATH").unwrap())
             .env("HOME", &self.home)
             .env("AGIT_HOME", &self.store)
             .env("AGIT_HUB_URL", "http://127.0.0.1:1")

@@ -418,18 +418,6 @@ impl PublicationHydrator {
     }
 
     pub fn jsonl(&mut self, text: &str) -> crate::Result<Zeroizing<String>> {
-        self.jsonl_with_budget(text, true)
-    }
-
-    pub(crate) fn jsonl_for_delivery(&mut self, text: &str) -> crate::Result<Zeroizing<String>> {
-        self.jsonl_with_budget(text, false)
-    }
-
-    fn jsonl_with_budget(
-        &mut self,
-        text: &str,
-        retain_private: bool,
-    ) -> crate::Result<Zeroizing<String>> {
         let mut output = Zeroizing::new(String::new());
         let operation = uuid::Uuid::new_v4().to_string();
         let mut cursor = 0;
@@ -471,18 +459,13 @@ impl PublicationHydrator {
                 self.request(&text[cursor..end], Mode::HydrateFrozenJsonl)?
             };
             validate(&text[cursor..end], &outcome, Mode::HydrateJsonl)?;
-            let length = output
-                .len()
-                .checked_add(outcome.content.len())
-                .context("publication hydration size overflow")?;
-            if retain_private {
-                crate::domain::privacy_layer::PrivateLayer::check_session_size(length, 0)?;
-            } else {
-                ensure!(
-                    length <= crate::domain::privacy_envelope::MAX_PRIVATE_BYTES,
-                    "delivery hydration exceeds input budget"
-                );
-            }
+            crate::domain::privacy_layer::PrivateLayer::check_session_size(
+                output
+                    .len()
+                    .checked_add(outcome.content.len())
+                    .context("publication hydration size overflow")?,
+                0,
+            )?;
             output.push_str(&outcome.content);
             cursor = end;
         }

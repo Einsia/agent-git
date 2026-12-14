@@ -1627,7 +1627,7 @@ fn compare_claim(lk: &link::Link) -> crate::Result<(ContinuityNote, Option<Strin
 /// or more after it than the bound); the full comparison then decides, and says what differs.
 fn saved_part_unchanged(lk: &link::Link, head: &str) -> Option<ContinuityNote> {
     use crate::adapter::native_snapshot::{self as native, After};
-    if lk.native_binding.is_some() || lk.source == "doubao-work" {
+    if lk.native_binding.is_some() {
         return None;
     }
     let (end, sha256) = if lk.materialized_from.as_deref() == Some(head) {
