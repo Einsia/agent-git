@@ -58,10 +58,15 @@ pub(super) fn agy(exe: &str, installed_only: bool) -> SetupReport {
             return Ok(());
         }
         let text = if path.try_exists()? {
-            String::from_utf8(crate::domain::storage::read_bytes_capped(
+            let raw = String::from_utf8(crate::domain::storage::read_bytes_capped(
                 &path,
                 super::HOOK_FILE_LIMIT,
-            )?)?
+            )?)?;
+            if raw.trim().is_empty() {
+                "{}\n".to_owned()
+            } else {
+                raw
+            }
         } else {
             "{}\n".to_owned()
         };
@@ -658,12 +663,20 @@ mod tests {
             let mcp: Value = serde_json::from_slice(&mcp_first).unwrap();
             assert_eq!(mcp["mcpServers"]["agit"]["command"], "/usr/local/bin/agit");
             assert_eq!(mcp["mcpServers"]["agit"]["args"], json!(["mcp"]));
+
+            std::fs::write(&hooks_path, "").unwrap();
+            assert!(!agy_installed());
+            assert!(agy("/usr/local/bin/agit", true).succeeded());
+            assert_eq!(std::fs::read_to_string(&hooks_path).unwrap(), "");
+            assert!(agy("/usr/local/bin/agit", false).succeeded());
+            assert!(agy_installed());
             return;
         }
 
         let home = tempfile::tempdir().unwrap();
         let hooks_path = home.path().join(".gemini/config/hooks.json");
         std::fs::create_dir_all(hooks_path.parent().unwrap()).unwrap();
+        std::fs::write(home.path().join(".gemini/config/mcp_config.json"), "").unwrap();
         std::fs::write(
             &hooks_path,
             serde_json::to_string_pretty(&json!({

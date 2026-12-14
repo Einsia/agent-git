@@ -2251,7 +2251,8 @@ fn upsert_codex_mcp(path: &Path, exe: &str) -> SetupReport {
 /// Upsert one MCP entry into a JSON config: <root_key>.<name> = entry.
 /// An entry that already carries the name counts as registered (contents are not compared — an
 /// upgrade that changes the path edits in place, and comparing contents only yields false
-/// positives).
+/// positives). An empty or whitespace-only placeholder file starts from an empty JSON object;
+/// any non-empty malformed content is refused so user configuration is never overwritten.
 fn upsert_json_mcp(
     path: &Path,
     root_key: &str,
@@ -2260,6 +2261,7 @@ fn upsert_json_mcp(
 ) -> SetupReport {
     let label = path.display().to_string();
     let mut doc = match std::fs::read_to_string(path) {
+        Ok(text) if text.trim().is_empty() => serde_json::json!({}),
         Ok(text) => match serde_json::from_str::<serde_json::Value>(&text) {
             Ok(doc) => doc,
             Err(_) => {
@@ -4128,6 +4130,23 @@ mod tests {
             upsert_json_mcp(&p, "mcpServers", "agit", serde_json::json!({})).items,
             1
         );
+        // Empty and whitespace-only placeholder files initialize an object; non-empty invalid JSON is refused.
+        for empty in ["", "  \n\t"] {
+            std::fs::write(&p, empty).unwrap();
+            let report = upsert_json_mcp(
+                &p,
+                "mcpServers",
+                "agit",
+                serde_json::json!({"command":"agit","args":["mcp"]}),
+            );
+            assert!(report.succeeded());
+            let doc: serde_json::Value =
+                serde_json::from_str(&std::fs::read_to_string(&p).unwrap()).unwrap();
+            assert_eq!(doc["mcpServers"]["agit"]["command"], "agit");
+        }
+        std::fs::write(&p, "{broken").unwrap();
+        assert!(!upsert_json_mcp(&p, "mcpServers", "agit", serde_json::json!({})).succeeded());
+        assert_eq!(std::fs::read_to_string(&p).unwrap(), "{broken");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
