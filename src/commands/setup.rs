@@ -2156,7 +2156,7 @@ fn register_mcp(runtime: Targets<'_>) -> SetupReport {
     if runtime.wants("gemini-cli") {
         report.merge(native::gemini_mcp(&exe));
     }
-    if runtime.wants("antigravity-ide") {
+    if runtime.wants("antigravity-cli") || runtime.wants("antigravity-ide") {
         report.merge(native::antigravity_mcp(&exe));
     }
     if runtime.wants("hermes")

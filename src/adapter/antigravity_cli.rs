@@ -306,7 +306,9 @@ impl Adapter for AntigravityCli {
     }
 
     fn render(&self, _session: &Session, _id: &str, _cwd: &Path) -> Result<String> {
-        bail!("Antigravity CLI text captures are import-only")
+        bail!(
+            "a transcript cannot render an agy trajectory; use `agit resume --as agy` for a context handoff"
+        )
     }
 
     fn mint_id(&self) -> String {
@@ -314,6 +316,6 @@ impl Adapter for AntigravityCli {
     }
 
     fn install(&self, _content: &str, _id: &str, _cwd: &Path) -> Result<Installed> {
-        bail!("Antigravity CLI text captures are import-only")
+        bail!("agy creates its own trajectories; use `agit resume --as agy` for a context handoff")
     }
 }

@@ -130,9 +130,9 @@ turns agit's Skill off for one runtime and keeps it off through later setups and
 
 | What        | Where                                              | Effect                                                       |
 | ----------- | -------------------------------------------------- | ------------------------------------------------------------ |
-| hooks       | `~/.claude/settings.json`, `$CODEX_HOME/hooks.json`, `~/.gemini/config/hooks.json` (agy) | SessionStart registers the session, Stop settles eligible turns |
+| hooks       | `~/.claude/settings.json`, `$CODEX_HOME/hooks.json`, `~/.gemini/config/hooks.json` (Antigravity CLI, IDE and 2.0) | SessionStart registers the session, Stop settles eligible turns |
 | skill       | `~/.claude/skills/agit/`, `$CODEX_HOME/skills/agit/`, and so on | teaches the agent the `agit commit --milestone` discipline |
-| MCP         | the MCP config of runtimes with an agit MCP integration (not agy) | the agent can `search` / `show` other people's sessions directly |
+| MCP         | the runtime's MCP config, including Antigravity's shared `~/.gemini/config/mcp_config.json` | the agent can `search` / `show` sessions it can access |
 | AGENTS.md   | the current project                                | the project-level rules block                                |
 
 Name the one runtime you use, so no config is written for tools you do not have:
@@ -141,12 +141,18 @@ Name the one runtime you use, so no config is written for tools you do not have:
 agit setup --runtime claude-code
 agit setup --runtime codex --hooks
 agit setup --runtime agy
+agit setup --runtime antigravity-ide
 cd ~/Projects/payments && agit setup --agents-md     # install just the project-level block
 ```
 
-With hooks installed, Claude Code, hook-enabled Codex and Antigravity CLI (`agy`)
+With hooks installed, Claude Code, hook-enabled Codex and Antigravity (CLI, IDE and 2.0)
 save completed turns in enrolled folders without `agit commit`. Manual settlement stays useful — see the
 milestones in 3.2.
+
+Use `agit save <id>` for a conversation listed in the folder. To choose the
+destination yourself, run `agit import <id> --from agy --into owner/repo@branch`
+for CLI sessions or use `--from antigravity-ide` for IDE and 2.0 sessions.
+Choose lineage when prompted, or add `--independent` for a new history.
 
 OpenCode has no hook setting; `agit setup` writes one plugin file instead,
 `opencode/plugin/agit.js` in OpenCode's configuration folder (`$XDG_CONFIG_HOME` when that is an
@@ -478,6 +484,13 @@ zero-copy on this machine. For a revert to take effect in the resumed session, t
 path has to run. Selecting the same runtime with `--as` does not force a new
 conversation. For agy, `--cwd` can reopen the original conversation after a
 folder rename if its history still matches the saved branch.
+
+With agy hooks installed, `agit resume owner/repo@branch --as agy` can also
+start a new CLI conversation from any unclaimed branch's saved VIEW, including
+an IDE import. This transfers text, not the native trajectory. `agit clone`
+only fetches the repository; run `resume` separately to start agy. Neither
+Antigravity runtime can act as a merge archive file agent, which requires
+installing a new native session.
 
 Every turn settlement also records a summary of the Git state of the cwd at that moment. On
 resume, when the current cwd's origin, HEAD, branch or worktree summary has changed, resume lists

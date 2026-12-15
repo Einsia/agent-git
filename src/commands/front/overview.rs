@@ -254,7 +254,7 @@ pub fn run() -> CmdResult {
                 println!("  … and {} more", total - SHOWN);
             }
             if total == 0 {
-                println!("  no Claude Code or Codex sessions have run here yet");
+                println!("  no supported sessions have run here yet");
             }
         }
     }

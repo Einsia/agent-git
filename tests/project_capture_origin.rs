@@ -192,6 +192,57 @@ fn a_project_capture_records_its_opener_in_the_line_it_opens() {
     assert!(lab.capture_at("notes").is_null());
 }
 
+/// An IDE import can seed a fresh CLI conversation without treating the IDE's
+/// native ID as an agy trajectory or taking over its active branch.
+#[test]
+fn antigravity_ide_import_hands_an_unclaimed_view_to_agy() {
+    let lab = Lab::new();
+    lab.run(&["init", "qa"]);
+    let path = lab
+        .home
+        .join(".gemini/antigravity-ide/brain")
+        .join(IMPORTED)
+        .join(".system_generated/logs/transcript.jsonl");
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let fixture = include_str!("fixtures/agy-1.5.20-resumed.jsonl");
+    fs::write(
+        &path,
+        fixture.lines().take(4).collect::<Vec<_>>().join("\n") + "\n",
+    )
+    .unwrap();
+    lab.run(&[
+        "import",
+        IMPORTED,
+        "--from",
+        "antigravity-ide",
+        "--link-only",
+    ]);
+    lab.run(&[
+        "import",
+        IMPORTED,
+        "--from",
+        "antigravity",
+        "--independent",
+        "--into",
+        "me/qa@ide",
+    ]);
+    assert_eq!(lab.meta_at("ide")["turn"], 1);
+    fs::write(path, fixture).unwrap();
+    lab.run(&["commit", "me/qa@ide"]);
+    assert_eq!(lab.meta_at("ide")["turn"], 2);
+    lab.run(&["setup", "--runtime", "agy", "--hooks"]);
+    let claimed = lab
+        .command()
+        .args(["resume", "me/qa@ide", "--as", "agy", "--no-launch"])
+        .output()
+        .unwrap();
+    assert!(!claimed.status.success(), "{claimed:?}");
+    lab.run(&["fork", "me/qa@ide", "-b", "handoff"]);
+    let launch = lab.run(&["resume", "me/qa@handoff", "--as", "agy", "--no-launch"]);
+    assert!(launch.contains("AGIT_AGY_HANDOFF="), "{launch}");
+    assert!(!launch.contains("--conversation"), "{launch}");
+}
+
 #[test]
 fn agy_continues_the_original_tool_conversation_and_settles_the_resumed_turn_once() {
     let lab = Lab::new();
@@ -484,6 +535,13 @@ fn agy_continues_the_original_tool_conversation_and_settles_the_resumed_turn_onc
     .unwrap();
     second.run(&["commit", &format!("me/qa@{branch}")]);
     assert_eq!(second.meta_at(branch)["turn"], 4);
+    let overview = lab.run(&[]);
+    assert!(overview.contains("Antigravity CLI"), "{overview}");
+    let folder: serde_json::Value = serde_json::from_str(&lab.run(&["--json"])).unwrap();
+    assert_eq!(
+        folder["result"]["value"]["recent"][0]["session_id"], CAPTURED,
+        "{folder}"
+    );
 }
 
 /// An Antigravity IDE Stop settles into the enabled project both when no summary database exists

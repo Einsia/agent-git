@@ -10,7 +10,8 @@ description: Upload now - this conversation, this folder's unsaved sessions, all
 Upload sessions now and get their links. It signs in, finds the conversation and its
 destination by itself, and turns the folder on, so later turns upload after each turn without
 any command. Use it for ordinary "save / upload / back up this conversation" requests from a
-Claude Code or Codex conversation.
+Claude Code, Codex or Antigravity conversation. For an indexed agy session
+in this folder, `agit save <id>` also works outside the running agent.
 
 `--repo` selects the folder's future saving and upload destination, including when the folder
 already has one. To publish an already saved ordinary session to another repository once, use

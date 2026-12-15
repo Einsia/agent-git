@@ -157,7 +157,7 @@ used to choose a destination.
 
 ## Adopt the current session when it is not managed yet
 
-For a Claude Code or Codex conversation use `agit save` (SKILL.md). For other runtimes, or when
+For a Claude Code, Codex or Antigravity conversation use `agit save` (SKILL.md). For other runtimes, or when
 the user names an explicit repository and branch, uploading the current conversation takes two
 commands. Do not run `agit status --json`, `whoami`, `login`, `doctor`, `log`,
 `push --dry-run` or `--help` before either: save and push check the sign-in and show the
@@ -219,3 +219,11 @@ server. Conversations from `~/.gemini/antigravity-ide/` and
 `~/.gemini/antigravity/` are import-only and use the same step transcript format
 as Antigravity CLI. Adopt an existing conversation with:
 `agit import <full-id> --from antigravity-ide --independent --into owner/repo@branch`.
+
+`antigravity` and `antigravity-app` both select the IDE/2.0 adapter, not agy.
+For either adapter, omitting `--independent` asks for a lineage choice on a fresh
+import. In a noninteractive shell, exit 8 means a choice is still required.
+To register offline, use `agit import <full-id> --from agy --link-only` (or
+`--from antigravity-ide`). A link alone has no destination. Run the import
+with an explicit branch and lineage choice before using
+`agit commit owner/repo@branch` for later completed turns.

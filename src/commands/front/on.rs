@@ -186,12 +186,11 @@ pub(crate) fn enable(
     let codex = crate::adapter::get("codex").is_ok_and(|adapter| adapter.available())
         && crate::commands::setup::codex_hooks_enabled();
     let pi = crate::adapter::get("pi").is_ok_and(|adapter| adapter.available());
-    let antigravity_ide = crate::adapter::antigravity_ide::any_root_exists()
-        && crate::commands::setup::runtime_hooks_installed("antigravity-ide");
-    if !claude && !codex && !pi && !antigravity_ide {
+    let antigravity = antigravity_runtimes().any(crate::commands::setup::runtime_hooks_installed);
+    if !claude && !codex && !pi && !antigravity {
         return Err(Refusal::new(
             "no agent on this computer can upload its sessions by itself",
-            "install Claude Code, Pi, Codex with its hooks feature enabled, or set up Antigravity IDE hooks (`agit setup --runtime antigravity-ide`), then run this again",
+            "install Claude Code, Pi, Codex with its hooks feature enabled, or set up Antigravity hooks (`agit setup --runtime agy` or `agit setup --runtime antigravity-ide`), then run this again",
             ExitCode::Precondition,
         )
         .into());
@@ -732,6 +731,17 @@ impl RuntimeState {
     }
 }
 
+fn antigravity_runtimes() -> impl Iterator<Item = &'static str> {
+    let cli = crate::adapter::get("agy").is_ok_and(|a| a.available());
+    let ide = crate::adapter::antigravity_ide::any_root_exists();
+    [
+        cli.then_some("antigravity-cli"),
+        ide.then_some("antigravity-ide"),
+    ]
+    .into_iter()
+    .flatten()
+}
+
 /// What each agent here does with the folder's conversations. Codex is asked whether it runs
 /// AgentGit's hooks in `root`: a folder can be on while Codex holds the hooks for review, and then
 /// nothing from Codex saves, so its line says so rather than that every turn saves. Pi saves by
@@ -767,15 +777,15 @@ fn runtimes(root: &Path) -> Vec<(&'static str, RuntimeState)> {
             },
         ));
     }
-    if crate::adapter::antigravity_ide::any_root_exists() {
-        let installed = crate::commands::setup::runtime_hooks_installed("antigravity-ide");
+    for id in antigravity_runtimes() {
+        let installed = crate::commands::setup::runtime_hooks_installed(id);
         runtimes.push((
-            "antigravity-ide",
+            id,
             if installed {
                 RuntimeState::Automatic
             } else {
                 RuntimeState::Inactive(
-                    "nothing is saved yet: agit's Antigravity hooks aren't installed; to add them: `agit setup --runtime antigravity-ide --hooks`".into(),
+                    format!("nothing is saved yet: agit's Antigravity hooks aren't installed; to add them: `agit setup --runtime {id} --hooks`"),
                 )
             },
         ));

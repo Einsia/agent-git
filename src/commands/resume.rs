@@ -54,7 +54,7 @@ pub struct Args {
     pub target: Option<String>,
 
     /// Choose the runtime. Cross-runtime conversion reports losses before launch.
-    /// Use agy to continue an Antigravity CLI branch locally or on another device.
+    /// Use agy to reopen a local CLI conversation or continue an unclaimed saved VIEW.
     #[arg(long = "as", value_name = "runtime")]
     pub as_runtime: Option<String>,
 
@@ -1850,6 +1850,12 @@ fn require_resume_head(repo: &Repo, branch: &str, head: &str) -> crate::Result<(
 
 /// What a conversion from `from` to `to` keeps and loses, when it loses anything.
 fn describe_conversion(from: &str, to: &str) -> bool {
+    if to == "antigravity-cli" && from != to {
+        println!(
+            "  {from} to agy: a new conversation receives text from the saved VIEW, not native tool state or reasoning."
+        );
+        return true;
+    }
     let lossy = adapter::is_lossy_conversion(from, to);
     if lossy {
         println!("  cross-runtime ({from} → {to}) via IR:");
@@ -2643,9 +2649,10 @@ fn materialize_and_resume(
     store: &Store,
     supersede: Vec<Link>,
 ) -> crate::Result<Resumed> {
-    // Cursor is import-only: refused before any work starts (PRD).
     let dst_ad = adapter::get(to)?;
-    if to == "antigravity-cli" && from == to && supersede.is_empty() && recovered.is_none() {
+    // SessionStart reads the saved VIEW, independent of its source format.
+    // The ticket cannot replace a live claim or carry a recovered private snapshot.
+    if to == "antigravity-cli" && supersede.is_empty() && recovered.is_none() {
         anyhow::ensure!(
             system_prompt.is_none(),
             "agy cannot carry a system environment notice"
@@ -2676,7 +2683,7 @@ fn materialize_and_resume(
     }
     anyhow::ensure!(
         dst_ad.capability() != adapter::Capability::LocalResume,
-        "{to} needs the original local conversation at this branch tip. Use the original computer and workspace, or select another runtime."
+        "{to} needs the original local conversation or an unclaimed saved VIEW. To continue on a separate branch, use `agit fork {slug}@{branch} -b <new-branch>` and resume that branch with --as agy."
     );
     if !matches!(
         dst_ad.capability(),
