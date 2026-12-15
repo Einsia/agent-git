@@ -15,6 +15,12 @@ device where no local session holds the branch, run `agit setup --runtime agy`
 and `agit clone owner/repo` first. AgentGit opens a new native conversation with the saved history as context;
 subsequent turns continue the same AGit branch. This does not copy the native ID.
 
+The same handoff works from other runtimes, including Antigravity IDE.
+It passes text from the saved VIEW through SessionStart, not native tool state.
+If another conversation holds the branch, fork it first with
+`agit fork owner/repo@branch -b next`, then `agit resume owner/repo@next --as agy`.
+The handoff cannot carry a recovered private snapshot or system notice.
+
 If you renamed the original folder, pass `--cwd <new-folder>` or use the native
 `agy --conversation <id>` there. New turns are saved on the original local
 branch but do not upload automatically, even if you turn on the renamed folder.

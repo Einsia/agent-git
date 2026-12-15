@@ -37,10 +37,9 @@ agit setup --runtime agy
 agit setup --completions zsh
 ```
 
-For agy, setup installs the Skill and the `agentgit-cli` hook group in
-`~/.gemini/config/hooks.json`, not an MCP server. For Antigravity IDE and
-Antigravity 2.0 (`--runtime antigravity-ide`), setup installs the Skill into
-`~/.gemini/config/skills/agit/`, shares the same `agentgit-cli` hook group in
+Antigravity CLI (`--runtime agy`) and IDE/2.0 (`--runtime antigravity-ide`)
+have separate Skill directories. Setup for either runtime installs the
+shared `agentgit-cli` hook group in
 `~/.gemini/config/hooks.json` (routing each hook by its `transcriptPath` root),
 and registers the `agit` MCP server in `~/.gemini/config/mcp_config.json`. To
 disable the Antigravity hooks, remove only that group, leaving other groups in

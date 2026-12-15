@@ -605,6 +605,8 @@ pub enum Capability {
     /// CLI entry point.
     ImportOnly,
 
+    /// Native continuation needs the runtime's own local trajectory. A hook
+    /// can give a new conversation context but cannot install that trajectory.
     LocalResume,
 
     /// It can produce a real deliverable (a file plus one hand-off instruction), but the last

@@ -100,7 +100,7 @@ To upload a running conversation, adopt it with `agit import` (`import.md`):
 
 | Goal | Command | Read |
 |---|---|---|
-| Save, upload or share this Claude Code or Codex conversation | `agit save --json` | `save.md`, `on.md`, `share.md` |
+| Save, upload or share this Claude Code, Codex or Antigravity conversation | `agit save --json` | `save.md`, `on.md`, `share.md` |
 | Upload another runtime's conversation, or to a named branch | `agit import … --independent`, then `agit push … --private --yes` | `import.md` |
 | Create the first Agent repo | `agit init <name> --auto-push=<true\|false>` | `init.md` |
 | Start an empty session (pick its repo first) | `agit new <owner/repo> -b <branch>` | `new.md` |

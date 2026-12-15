@@ -105,7 +105,7 @@ pub(super) fn agy(exe: &str, installed_only: bool) -> SetupReport {
     report("Antigravity hooks", result)
 }
 
-/// Antigravity IDE and Antigravity 2.0 load global MCP servers from `~/.gemini/config/mcp_config.json`.
+/// The CLI, IDE and Antigravity 2.0 share the global MCP server configuration.
 pub(super) fn antigravity_mcp(exe: &str) -> SetupReport {
     let Some(home) = crate::infra::config::user_home() else {
         return SetupReport::failure();
