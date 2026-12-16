@@ -110,6 +110,16 @@ pub fn remember(store: &mut Store, path: &Path) -> crate::Result<()> {
 
 /// Workers accept an association only while the complete local selector still matches it.
 pub fn scope(store: &Store, path: &Path) -> Option<String> {
+    if crate::domain::privacy_publication::delivery_worker::active() {
+        let root = path.canonicalize().ok()?;
+        let observed: bool = store.db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM policy_repositories WHERE root=?1 AND scope IS NOT NULL)",
+            params![root.to_string_lossy()], |row| row.get(0),
+        ).ok()?;
+        if !observed {
+            return None;
+        }
+    }
     let selected = selector(path, store.owner()?).ok()?;
     let encoded = serde_json::to_string(&selected).ok()?;
     store

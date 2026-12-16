@@ -411,8 +411,20 @@ fn scoped_version_pickup_pins_retry_identity_and_requires_fetched_root_reachabil
 }
 
 fn scoped_git_reply(source_path: &Path, request: &WireRequest) -> Reply {
+    use base64::Engine as _;
+
     let advertise = request.method == "GET";
     let mut command = crate::infra::git_runtime::command();
+    if let Some(scope) = request.header(super::scoped_fetch::HEADER) {
+        let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .decode(scope)
+            .unwrap();
+        let scope: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        command.args(["-c", "uploadpack.hideRefs=refs"]);
+        for reference in scope["refs"].as_array().unwrap() {
+            command.args(["-c", &format!("uploadpack.hideRefs=!{}", reference.as_str().unwrap())]);
+        }
+    }
     command.arg("upload-pack").arg("--stateless-rpc");
     if advertise {
         command.arg("--advertise-refs");

@@ -26,6 +26,7 @@ use zeroize::Zeroizing;
 
 use super::privacy::omission::Omission;
 
+pub(crate) mod delivery_worker;
 mod snapshot;
 pub(crate) use snapshot::PublicationSnapshot;
 
@@ -668,8 +669,30 @@ pub fn project_session(
     metadata: &Meta,
     redactor: &Redactor,
 ) -> Result<SessionProjection> {
-    check_input(log, view)?;
-    PrivateLayer::check_session_size(log.len(), view.len())?;
+    project_session_internal(policy, aliases, branch, log, view, metadata, redactor, true)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn project_session_internal(
+    policy: &PrivacyPolicy,
+    aliases: &mut PathAliasStore,
+    branch: Option<&str>,
+    log: &str,
+    view: &str,
+    metadata: &Meta,
+    redactor: &Redactor,
+    retain_private: bool,
+) -> Result<SessionProjection> {
+    if retain_private {
+        check_input(log, view)?;
+        PrivateLayer::check_session_size(log.len(), view.len())?;
+    } else {
+        ensure!(
+            log.len() <= super::storage::MAX_MATERIALIZED_BYTES
+                && view.len() <= super::storage::MAX_MATERIALIZED_BYTES,
+            "delivery snapshot exceeds input budget"
+        );
+    }
     policy.validate()?;
     meta::validate(metadata)?;
     storage::snapshot_files(log, view)?;
@@ -810,8 +833,8 @@ pub fn project_session(
     let public_metadata = projector.rewrite(&public_metadata)?;
     projector.finish_report()?;
     let mut private = PrivateLayer::new(
-        log,
-        view,
+        if retain_private { log } else { "" },
+        if retain_private { view } else { "" },
         serde_json::to_value(metadata)?,
         projector
             .aliases
@@ -4380,3 +4403,6 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod reuse_tests;

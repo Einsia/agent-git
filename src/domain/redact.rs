@@ -193,7 +193,7 @@ impl std::fmt::Display for Withheld {
 impl std::error::Error for Withheld {}
 
 /// The device-local persona: "who this machine is", read out of the environment.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct Persona {
     pub username: Option<String>,
     pub home: Option<String>,
@@ -334,6 +334,11 @@ fn replace_token(text: &str, token: &str, with: &str, count: &mut usize) -> Stri
 }
 
 impl Redactor {
+    #[cfg(feature = "cli")]
+    pub(crate) fn persona_for_publication(&self) -> Option<Persona> {
+        (!self.preserve_device_identity).then(|| self.persona.clone())
+    }
+
     pub fn new(persona: Persona) -> Self {
         Redactor {
             persona,

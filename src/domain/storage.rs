@@ -17,6 +17,18 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+mod validation;
+
+#[cfg(test)]
+pub(crate) fn without_validation_cache<T>(f: impl FnOnce() -> T) -> T {
+    validation::without(f)
+}
+
+#[cfg(test)]
+pub(crate) fn clear_validation_cache() {
+    validation::clear();
+}
+
 #[cfg(feature = "cli")]
 mod local_read;
 #[cfg(feature = "cli")]
@@ -119,10 +131,17 @@ pub fn envelope_line(envelope: &Envelope) -> String {
 /// Beyond the JSON shape this checks the canonical bytes, the trailing LF, the session id and
 /// `_object_hash = hash(content)`, so the returned envelope is safe to compute an event id from.
 pub fn parse_envelope_line(line: &str) -> Result<Envelope> {
+    let fingerprint = validation::fingerprint(line);
+    if fingerprint.as_ref().is_some_and(validation::contains) {
+        return parse_authenticated_envelope(line);
+    }
     let envelope = parse_legacy_envelope_line(line)?;
     let canonical = envelope_line(&envelope);
     if canonical != line {
         anyhow::bail!("envelope is valid JSON but not in canonical wire form");
+    }
+    if let Some(fingerprint) = fingerprint {
+        validation::remember(fingerprint);
     }
     Ok(envelope)
 }
@@ -2939,7 +2958,13 @@ mod tests {
     #[test]
     fn envelope_parser_rejects_noncanonical_or_tampered_bytes() {
         let valid = line(SID_A, 1);
+        clear_validation_cache();
+        let expected = without_validation_cache(|| parse_envelope_line(&valid)).unwrap();
         assert!(parse_envelope_line(&valid).is_ok());
+        assert_eq!(
+            parse_envelope_line(&valid).unwrap().content,
+            expected.content
+        );
         assert!(parse_envelope_line(&format!(" {valid}")).is_err());
         assert!(parse_envelope_line(&valid.replace("\n", "\r\n")).is_err());
 

@@ -43,7 +43,7 @@ impl LabEnv for Command {
 }
 
 /// The agent runtimes a command can find on PATH and ask about themselves, as `agit doctor` does.
-const RUNTIMES: [&str; 3] = ["claude", "codex", "opencode"];
+const RUNTIMES: [&str; 4] = ["claude", "codex", "hermes", "opencode"];
 
 /// The parent's PATH without the agent runtimes installed on the computer running the tests.
 /// `agit doctor` asks each runtime it finds on PATH about itself, so a test that passed PATH on

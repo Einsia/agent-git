@@ -3,6 +3,9 @@
 #[path = "support/startup_cache.rs"]
 mod startup_cache;
 
+#[path = "support/lab_env.rs"]
+mod lab_env;
+
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::fs;
@@ -38,12 +41,13 @@ impl Lab {
     fn command(&self, mode: &str, args: &[&str]) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_agit"));
         command.env_clear();
-        for name in ["PATH", "SystemRoot", "WINDIR", "ComSpec", "PATHEXT"] {
+        for name in ["SystemRoot", "WINDIR", "ComSpec", "PATHEXT"] {
             if let Some(value) = std::env::var_os(name) {
                 command.env(name, value);
             }
         }
         command
+            .env("PATH", lab_env::path_without_runtimes())
             .env("HOME", self.root.path())
             .env("USERPROFILE", self.root.path())
             .env("AGIT_HOME", &self.home)

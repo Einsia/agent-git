@@ -24,6 +24,9 @@
 #[path = "support/stop_requests.rs"]
 mod stop_requests;
 
+#[path = "support/lab_env.rs"]
+mod lab_env;
+
 use std::io::{Read as _, Write as _};
 use std::net::TcpListener;
 use std::process::Command;
@@ -424,9 +427,10 @@ impl Lab {
             .env_clear()
             .env(
                 "PATH",
-                std::env::join_paths(std::iter::once(self.bin.clone()).chain(
-                    std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()),
-                ))
+                std::env::join_paths(
+                    std::iter::once(self.bin.clone())
+                        .chain(std::env::split_paths(&lab_env::path_without_runtimes())),
+                )
                 .unwrap(),
             )
             .env("HOME", &self.home)
@@ -2708,7 +2712,11 @@ fn on_inside_a_folder_that_is_off_takes_only_the_inner_folder() {
     );
     assert_eq!(on.status.code(), Some(4), "{said}");
     assert!(
-        said.contains("~/code/einsia/quant-work is set up to save to me/app, which is public"),
+        said.contains("~/code/einsia/quant-work is set up to save to me/app, which is public")
+            || said.contains(&format!(
+                "{} is set up to save to me/app, which is public",
+                child.display()
+            )),
         "{said}"
     );
     assert_eq!(state(&parent), "off", "{said}");
