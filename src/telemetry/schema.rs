@@ -311,6 +311,19 @@ mod tests {
 
     #[test]
     fn values_are_whitelisted_instead_of_redacted_after_capture() {
+        let bundle = capture(&[
+            "agit",
+            "import",
+            "--bundle",
+            "/private-canary/bundle",
+            "--from",
+            "doubao-work",
+            "--into",
+            "private-canary/repo@branch",
+            "--independent",
+        ]);
+        assert_eq!(bundle["arg_bundle"], true);
+        assert!(!bundle.to_string().contains("private-canary"));
         for argv in [
             vec![
                 "agit",

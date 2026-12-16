@@ -1064,6 +1064,8 @@ impl Projector<'_> {
     fn native_message(&self, record: &Envelope) -> Option<(String, Vec<Value>)> {
         let value = &record.content;
         match record.source.as_str() {
+            "doubao-work" => crate::adapter::doubao_work::native_message(value),
+            "trae" | "trae-cn" => crate::adapter::trae::publication_message(value),
             // Words absorbed into a running turn, as publication reduced the record: only an
             // absorbed prompt reaches here, its content already through the block rule.
             "claude-code" | "claude-desktop"
@@ -2135,6 +2137,7 @@ fn record_cwd(record: &Envelope) -> Option<&str> {
             value["payload"]["cwd"].as_str()
         }
         "claude-code" | "claude-desktop" | "cursor" => value["cwd"].as_str(),
+        "trae" | "trae-cn" if value["type"] == "trae_session" => value["cwd"].as_str(),
         "workbuddy" => value["cwd"].as_str(),
         "openclaw" | "pi" if value["type"] == "session" => value["cwd"].as_str(),
         _ => None,
@@ -2369,6 +2372,38 @@ mod tests {
     use base64::{Engine as _, engine::general_purpose::STANDARD};
     use crypto_box::SecretKey;
     use serde_json::json;
+    /// Projection carries the person's text without copying private native metadata.
+    #[test]
+    fn doubao_projection_keeps_user_text_without_private_ext() {
+        let session = format!("agit-{}", "d".repeat(40));
+        let raw = json!({
+            "kind":"doubao.message", "session_id":"scoped",
+            "raw":{
+                "conversation_id":"123", "message_id":"m", "user_type":1,
+                "index_in_conv":1,
+                "content_block":[{
+                    "block_type":10000,
+                    "content":{"text_block":{"text":"asked"}}, "is_finish":true
+                }],
+                "ext":{"private":"not-public"}
+            }
+        });
+        let log = transcript::wrap_lines(&format!("{raw}\n"), "doubao-work", &session);
+        let projection = project_session(
+            &PrivacyPolicy::default(),
+            &mut PathAliasStore::default(),
+            None,
+            &log,
+            &log,
+            &Meta::new(session, "doubao-work".into(), String::new()),
+            &Redactor::new(Default::default()),
+        )
+        .unwrap();
+        assert!(!projection.log().contains("not-public"));
+        let records = storage::parse_envelopes(projection.log()).unwrap();
+        assert_eq!(records[0].content["message"]["role"], "user");
+        assert_eq!(records[0].content["message"]["content"][0]["text"], "asked");
+    }
 
     /// The frozen projection, which share and `export --privacy` use, judges each record alone,
     /// so it refuses a session holding Gemini CLI records rather than publish every copy of a
@@ -2727,6 +2762,105 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn trae_publication_keeps_typed_text_and_not_connection_context() {
+        use crate::adapter::{Adapter, Event, EventKind, Session};
+        let id = "0123456789abcdef01234567";
+        let native = crate::adapter::trae::Trae
+            .render(
+                &Session {
+                    id: id.into(),
+                    runtime: "trae".into(),
+                    cwd: None,
+                    events: vec![
+                        Event::text(EventKind::UserPrompt, "A synthetic question", None),
+                        Event::text(EventKind::AssistantReply, "A synthetic answer", None),
+                    ],
+                },
+                id,
+                std::path::Path::new("/synthetic/workspace"),
+            )
+            .unwrap();
+        for source in ["trae", "trae-cn"] {
+            let native = native
+                .lines()
+                .map(|line| {
+                    let mut value: Value = serde_json::from_str(line).unwrap();
+                    if value["table"] == "chat_turn" {
+                        value["data"]["context"] = json!({"connection_material":"DO_NOT_PUBLISH"});
+                    }
+                    if value["table"] == "chat_message_general" {
+                        use base64::Engine;
+                        use sha2::Digest;
+                        let data="iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC";
+                        let bytes=base64::engine::general_purpose::STANDARD.decode(data).unwrap();
+                        let mut content: Value=serde_json::from_str(value["data"]["content"].as_str().unwrap()).unwrap();
+                        content.as_array_mut().unwrap().push(json!({"type":"image","image_id":"private-resource","source":{
+                            "type":"base64","media_type":"image/png","data":data,"sha256":hex::encode(sha2::Sha256::digest(bytes))}}));
+                        value["data"]["content"]=json!(content.to_string());
+                    }
+                    format!("{value}\n")
+                })
+                .collect::<String>();
+            let logical = format!("agit-{}", "a".repeat(40));
+            let wrapped = transcript::wrap_lines(&native, source, &logical);
+            let projected = project_session(
+                &PrivacyPolicy::default(),
+                &mut PathAliasStore::default(),
+                None,
+                &wrapped,
+                &wrapped,
+                &Meta::new(logical, source.into(), String::new()),
+                &Redactor::new(Default::default()),
+            )
+            .unwrap();
+            assert!(!projected.log().contains("DO_NOT_PUBLISH"));
+            let (session, details) =
+                crate::domain::transcript::display::parse_with_details(projected.view()).unwrap();
+            let user = session
+                .events
+                .iter()
+                .position(|e| e.kind == EventKind::UserPrompt)
+                .unwrap();
+            assert_eq!(details.images(user).len(), 2);
+            let image_only = projected
+                .view()
+                .lines()
+                .map(|line| {
+                    let mut value: Value = serde_json::from_str(line).unwrap();
+                    if value["content"]["type"] == "user" && value["content"]["isMeta"] != true {
+                        value["content"]["message"]["content"]
+                            .as_array_mut()
+                            .unwrap()
+                            .retain(|b| b["type"] == "image");
+                    }
+                    transcript::wrap_lines(
+                        &value["content"].to_string(),
+                        value["_source"].as_str().unwrap(),
+                        value["_session_id"].as_str().unwrap(),
+                    )
+                })
+                .collect::<String>();
+            let (session_only, details_only) =
+                crate::domain::transcript::display::parse_with_details(&image_only).unwrap();
+            let only_user = session_only
+                .events
+                .iter()
+                .position(|e| e.kind == EventKind::UserPrompt)
+                .unwrap();
+            assert_eq!(details_only.images(only_user).len(), 1);
+            assert!(!projected.log().contains("private-resource"));
+            assert_eq!(session.counts().prompts, 1);
+            assert_eq!(session.counts().replies, 1);
+            assert!(
+                session
+                    .events
+                    .iter()
+                    .any(|event| event.text.as_deref() == Some("A synthetic answer"))
+            );
+        }
     }
 
     #[test]

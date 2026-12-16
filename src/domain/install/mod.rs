@@ -82,6 +82,7 @@ pub fn install(
     let src = adapter::get(source_rt)?;
     let ir = src.parse_for_replay(content)?;
     let details = adapter::enrich::tool_details(src.format(), content, &ir);
+    details.ensure_image_target(dst.format())?;
     let rendered = dst.render_with(&ir, &new_id, cwd, &details)?;
     Ok((dst.install(&rendered, &new_id, cwd)?, true))
 }

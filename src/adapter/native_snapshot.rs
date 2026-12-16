@@ -95,6 +95,8 @@ impl Unavailable {
 pub enum Unavailable {
     #[error("the explicit native session was not found")]
     NotFound,
+    #[error("a Trae image is unavailable; open the original image in Trae, then capture again")]
+    ImageUnavailable,
     #[error("the explicit native session identifies multiple sources")]
     Ambiguous,
     #[error("this runtime has no read-only native snapshot provider")]
