@@ -36,9 +36,8 @@ const ORIGIN: &str = "https://forge.example/team/app.git";
 
 /// Serves `for-repo` (a public and a private repository linked to [`ORIGIN`], both writable),
 /// `me/app` (public) and `me/solo` (public); every other repository is missing. Records each
-/// `POST /api/agents` body. Creation answers succeed; nothing after them is served, so a command
-/// that reaches binding fails there, after the request under test was recorded.
-fn fake_hub(created: Arc<Mutex<Vec<serde_json::Value>>>) -> String {
+/// `POST /api/agents` body. Withhold the account response for tests that need binding to fail.
+fn fake_hub(created: Arc<Mutex<Vec<serde_json::Value>>>, allow_binding: bool) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let base = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
     let server_base = base.clone();
@@ -95,6 +94,11 @@ fn fake_hub(created: Arc<Mutex<Vec<serde_json::Value>>>) -> String {
                         "url": format!("{server_base}/auth/cli?state=state-1"),
                         "expires_in": 600,
                     }),
+                )
+            } else if allow_binding && path == "/api/auth/me" {
+                (
+                    "200 OK",
+                    serde_json::json!({"username": "me", "account_id": "aaaaaaaa-0000-4000-8000-000000000042"}),
                 )
             } else if line.starts_with("POST /api/agents ") {
                 let request: serde_json::Value = serde_json::from_slice(body).unwrap_or_default();
@@ -244,6 +248,8 @@ fn fake_hub(created: Arc<Mutex<Vec<serde_json::Value>>>) -> String {
                         "dddddddd-0000-4000-8000-000000000004",
                     ),
                 )
+            } else if allow_binding && path.ends_with(".git/info/refs?service=git-upload-pack") {
+                ("200 OK", serde_json::json!(""))
             } else if path.ends_with(".git/info/refs?service=git-receive-pack") {
                 ("200 OK", serde_json::json!("0000"))
             } else {
@@ -279,7 +285,7 @@ struct Lab {
 }
 
 impl Lab {
-    fn signed_out() -> Lab {
+    fn signed_out(allow_binding: bool) -> Lab {
         let tmp = tempfile::tempdir().unwrap();
         let home = tmp.path().join("home");
         std::fs::create_dir_all(&home).unwrap();
@@ -288,7 +294,7 @@ impl Lab {
         std::fs::write(bin.join("claude"), "#!/bin/sh\nexit 0\n").unwrap();
         std::fs::write(bin.join("claude.cmd"), "@exit /b 0\r\n").unwrap();
         let created = Arc::new(Mutex::new(Vec::new()));
-        let hub = fake_hub(Arc::clone(&created));
+        let hub = fake_hub(Arc::clone(&created), allow_binding);
         Lab {
             agit_home: tmp.path().join("agit"),
             _tmp: tmp,
@@ -300,7 +306,11 @@ impl Lab {
     }
 
     fn new() -> Lab {
-        let lab = Lab::signed_out();
+        Self::with_binding(false)
+    }
+
+    fn with_binding(allow_binding: bool) -> Lab {
+        let lab = Lab::signed_out(allow_binding);
         let credential = agit::infra::credentials::HubCredential {
             account_id: None,
             username: "me".into(),
@@ -926,7 +936,7 @@ fn antigravity_alone_enables_a_new_folder_only_after_hooks_are_installed() {
 
 #[cfg(unix)]
 fn check_antigravity_setup(runtime: &str) {
-    let lab = Lab::new();
+    let lab = Lab::with_binding(true);
     let dir = lab.folder("solo", false);
     if runtime == "agy" {
         std::os::unix::fs::symlink("/usr/bin/true", lab.home.join("agy")).unwrap();
@@ -974,8 +984,8 @@ fn check_antigravity_setup(runtime: &str) {
     let after = run(&["on"]);
     let after_stderr = String::from_utf8_lossy(&after.stderr);
     assert!(
-        !after_stderr.contains("no agent on this computer can upload its sessions by itself"),
-        "agit on must not refuse once {runtime} hooks are installed: {after_stderr}"
+        after.status.success(),
+        "repository creation alone does not enable {runtime}: {after_stderr}"
     );
     assert_eq!(
         lab.created(),
@@ -986,7 +996,7 @@ fn check_antigravity_setup(runtime: &str) {
 
 #[test]
 fn a_command_that_needs_an_account_starts_the_sign_in() {
-    let lab = Lab::signed_out();
+    let lab = Lab::signed_out(false);
     let dir = lab.folder("app", false);
     let out = lab.agit(&dir, &["--json", "on"]);
     assert_eq!(out.status.code(), Some(8));
