@@ -4936,99 +4936,126 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_tail_that_expands_past_what_the_kernel_accepts_is_unprovable_not_absent() {
-        // How long a path the kernel accepts on this machine: `ENOENT` = accepted, and no
-        // other error is.
-        fn of_len(base: &Path, n: usize) -> PathBuf {
-            let mut s = base.to_string_lossy().into_owned();
-            while s.len() < n {
-                let room = n - s.len();
-                s.push('/');
-                for _ in 1..room.min(101) {
-                    s.push('a');
+        use std::io::{self, Write};
+        use std::os::unix::fs::symlink;
+
+        // Only a length refusal establishes a boundary. Permission, space and other
+        // failures must still fail the test.
+        fn max_len(cap: usize, probe: impl Fn(usize) -> io::Result<()>) -> usize {
+            let (mut fits, mut over) = (0, cap + 1);
+            while over - fits > 1 {
+                let mid = (fits + over) / 2;
+                match probe(mid) {
+                    Ok(()) => fits = mid,
+                    Err(e) if e.raw_os_error() == Some(libc::ENAMETOOLONG) => over = mid,
+                    Err(e) => panic!("length probe failed at {mid}: {e}"),
                 }
             }
-            PathBuf::from(s)
-        }
-        fn accepts(p: &Path) -> bool {
-            matches!(std::fs::symlink_metadata(p),
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+            fits
         }
 
-        // Every size below is measured against the kernel's path limit, so the fixture lives
-        // under a short fixed directory: a long TMPDIR or checkout path would leave no room
-        // for the chain it builds.
+        // Use the same mount and prefix length for probes and fixture. The prefix
+        // counts against an expanded absolute path but not a walk from its vnode.
         let d = tempfile::Builder::new().tempdir_in("/tmp").unwrap();
-        // The root itself needs some length: what crosses the line is "the root + the piece
-        // expanded out", while the kernel walking the spelling holds the root as a vnode,
-        // which takes no room in its buffer.
-        let root = canonical(d.path()).join("w".repeat(64));
-        std::fs::create_dir(&root).unwrap();
-        let roots = CanonicalRoots::from_verified(vec![root.clone()]);
-        let root_len = root.as_os_str().len();
-
-        let (mut fits, mut over) = (root_len + 2, root_len + 16_384);
-        assert!(
-            accepts(&of_len(&root, fits)),
-            "a short path must be accepted"
-        );
-        assert!(
-            !accepts(&of_len(&root, over)),
-            "some length must be refused"
-        );
-        while over - fits > 1 {
-            let mid = (fits + over) / 2;
-            if accepts(&of_len(&root, mid)) {
-                fits = mid;
-            } else {
-                over = mid;
+        let base = canonical(d.path());
+        let component = max_len(255, |n| std::fs::create_dir(base.join("c".repeat(n))));
+        let probe = base.join("p".repeat(64.min(component)));
+        let root = base.join("w".repeat(64.min(component)));
+        std::fs::create_dir(&probe).unwrap();
+        let prefix = root.as_os_str().len() + 1;
+        // Keep room for a separator and a nonempty final component.
+        let chain = |mut n: usize| {
+            let mut text = String::with_capacity(n);
+            let step = 200.min(component - 1);
+            while n > component {
+                text.push_str(&"d".repeat(step));
+                text.push('/');
+                n -= step + 1;
             }
-        }
-        let limit = fits;
+            text.push_str(&"d".repeat(n));
+            text
+        };
 
-        // `escape` is the link pointing outside the root, and `vine` is the link text that
-        // buries it deep. The sizes hold three things only: the link text joined after the
-        // root crosses the line (so the resolver starts guessing from there), the kernel can
-        // still walk the spelling itself (so that read really lands outside the root), and
-        // this chain of directories can be created.
+        // An absent first component checks the kernel's input buffer, not what
+        // the filesystem can actually store as link text or create as a tree.
+        let limit = prefix
+            + max_len(16_384, |n| {
+                match std::fs::symlink_metadata(probe.join(chain(n))) {
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+                    other => other.map(|_| ()),
+                }
+            });
+        let link = probe.join("S");
+        let link_max = max_len(16_384, |n| {
+            symlink(chain(n), &link)?;
+            std::fs::remove_file(&link)
+        });
+        let dir_max = prefix
+            + max_len(limit - prefix, |n| {
+                std::fs::create_dir_all(probe.join(chain(n)))
+            });
+
         let escape = "s".repeat(200);
-        let expanded = limit - 16;
-        let vine = expanded - 1 - escape.len();
-        assert!(
-            root_len + 1 + expanded > limit,
-            "the fixture must expand past what the kernel accepts"
+        let expanded = limit.saturating_sub(16);
+        let vine = expanded.saturating_sub(1 + escape.len());
+        let needed = prefix + vine;
+        let lengths = format!(
+            "path_max={limit} component_cap={component} symlink_max={link_max} symlink_needed={vine} dir_max={dir_max} dir_needed={needed}"
         );
+        // Write directly so libtest's capture of successful tests cannot hide a skip.
+        let skip = |reason: &str| {
+            writeln!(
+                io::stderr(),
+                "skip rc::policy expanded tail: {reason} (ENAMETOOLONG); {lengths}"
+            )
+            .unwrap();
+        };
+        if vine == 0 || component < escape.len() {
+            skip("escape component does not fit");
+            return;
+        }
+        if link_max < vine {
+            skip("symlink target too long");
+            return;
+        }
+        if dir_max < needed {
+            skip("directory chain too long");
+            return;
+        }
+
+        assert!(prefix + expanded > limit, "the expanded path must overflow");
         assert!(
             expanded + 1 + "secret.txt".len() <= limit,
             "the kernel must still be able to walk the spelling itself"
         );
-        assert!(
-            root_len + 1 + vine <= limit,
-            "the directory chain must be creatable by its own absolute path"
-        );
-
-        let mut names: Vec<String> = vec![];
-        let mut left = vine;
-        while left > 255 {
-            names.push("d".repeat(200));
-            left -= 201;
-        }
-        names.push("d".repeat(left));
-        let target = names.join("/");
-        assert_eq!(
-            target.len(),
-            vine,
-            "the link text is the length we sized it to"
-        );
-        std::fs::create_dir_all(names.iter().fold(root.clone(), |p, n| p.join(n))).unwrap();
-        std::os::unix::fs::symlink(&target, root.join("S")).unwrap();
-
-        // The file outside the root. `escape`'s own absolute path already crosses the line,
-        // so it can only be created through `S` — on that spelling the kernel never holds
-        // anything this long.
+        let target = chain(vine);
+        assert_eq!(target.len(), vine);
         let outside = tempfile::Builder::new().tempdir_in("/tmp").unwrap();
         std::fs::write(outside.path().join("secret.txt"), "secret").unwrap();
-        std::os::unix::fs::symlink(outside.path(), root.join("S").join(&escape)).unwrap();
-        let spelled = root.join("S").join(&escape).join("secret.txt");
+        let link = root.join("S").join(&escape);
+        // The escape link can only be created through S. A stacked filesystem
+        // may reject that operation even when the individual probes fit.
+        let setup = || -> io::Result<()> {
+            std::fs::create_dir_all(root.join(&target))?;
+            symlink(&target, root.join("S"))?;
+            symlink(outside.path(), &link)
+        };
+        if let Err(e) = setup() {
+            if e.raw_os_error() == Some(libc::ENAMETOOLONG) {
+                skip("filesystem rejected the combined path");
+                return;
+            }
+            panic!("cannot build expanded tail: {e}");
+        }
+        let roots = CanonicalRoots::from_verified(vec![root.clone()]);
+        assert_eq!(
+            std::fs::read_link(root.join(&target).join(&escape))
+                .unwrap_err()
+                .raw_os_error(),
+            Some(libc::ENAMETOOLONG),
+            "the expanded escape link must exceed the kernel path limit"
+        );
+        let spelled = link.join("secret.txt");
 
         // The kernel opens it all the same, and outside the root: this is not a spelling
         // that leads nowhere.
@@ -5079,6 +5106,7 @@ mod tests {
                 "`{tool}` must not read a path it could not judge as one inside the root"
             );
         }
+        eprintln!("rc::policy expanded tail: assertions passed; {lengths}");
     }
 
     /// A cycle must neither hang nor recurse forever — **this test running to completion is
