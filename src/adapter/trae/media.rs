@@ -442,6 +442,7 @@ mod tests {
     fn captured_image_survives_source_removal_publication_and_pi_restore() {
         let root = root();
         let file = root.path().join("Cache/image_0");
+        let destination = root.path().join("new");
         fs::write(&file, cache(KEY, &png_bytes())).unwrap();
         for product in ["trae", "trae-cn"] {
             let adapter = crate::adapter::get(product).unwrap();
@@ -457,7 +458,7 @@ mod tests {
                         ],
                     },
                     "0123456789abcdef01234567",
-                    Path::new("/workspace"),
+                    crate::adapter::test_workspace(),
                 )
                 .unwrap();
             let mut records: Vec<Value> = raw
@@ -488,7 +489,7 @@ mod tests {
                 &saved,
                 "pi",
                 "restored",
-                Path::new("/new"),
+                &destination,
             )
             .unwrap();
             assert!(lossy);
@@ -509,7 +510,7 @@ mod tests {
                 &source,
                 "pi",
                 "restored",
-                Path::new("/new"),
+                &destination,
             )
             .unwrap()
             .0;
@@ -542,7 +543,7 @@ mod tests {
                     &saved,
                     "codex",
                     "restored",
-                    Path::new("/new")
+                    &destination
                 )
                 .is_err()
             );

@@ -144,7 +144,7 @@ fn doubao_bundle_round_trip_details_publication_and_conversion() {
         .render_with(
             &session,
             "converted",
-            Path::new("/synthetic-project"),
+            crate::adapter::test_workspace(),
             &details,
         )
         .unwrap();

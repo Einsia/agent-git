@@ -1320,6 +1320,15 @@ pub(crate) fn shell_id(value: &str) -> String {
 }
 
 #[cfg(test)]
+pub(crate) fn test_workspace() -> &'static Path {
+    Path::new(if cfg!(windows) {
+        r"C:\workspace"
+    } else {
+        "/workspace"
+    })
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

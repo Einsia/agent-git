@@ -1262,7 +1262,10 @@ fn install_at(
     Ok(path.into())
 }
 fn sync_dir(path: &Path) -> Result<()> {
+    #[cfg(unix)]
     File::open(path)?.sync_all()?;
+    #[cfg(not(unix))]
+    let _ = path;
     Ok(())
 }
 fn replace(capture: &Capture, encrypted: &Path, stopped: &impl Fn() -> Result<()>) -> Result<()> {
@@ -1373,7 +1376,7 @@ fn digest(path: &Path) -> Result<[u8; 32]> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::adapter::{Adapter, Event, EventKind, Session};
+    use crate::adapter::{Adapter, Event, EventKind, Session, test_workspace};
     use std::io::Write;
     const OLD: &str = "0123456789abcdef01234567";
     const NEW: &str = "abcdef0123456789abcdef01";
@@ -1416,7 +1419,7 @@ mod tests {
         super::super::restore::render_registered(
             &s,
             OLD,
-            Path::new("/project"),
+            test_workspace(),
             "trae",
             &details,
             &BTreeMap::from([(digest, "bucket/i18n/account/image/content_png_1x1".into())]),
@@ -1466,7 +1469,18 @@ mod tests {
             ))
             .unwrap();
         }
-        con.execute_batch("CREATE TABLE project(project_id TEXT PRIMARY KEY, absolute_path TEXT); CREATE TABLE session_project(id INTEGER PRIMARY KEY,session_id TEXT,project_id TEXT); INSERT INTO project VALUES('native-project','/project'); INSERT INTO chat_session(session_id,session_title) VALUES('existing','Keep this conversation'); INSERT INTO session_project(session_id,project_id) VALUES('existing','native-project');").unwrap();
+        con.execute_batch(
+            "CREATE TABLE project(project_id TEXT PRIMARY KEY, absolute_path TEXT);
+             CREATE TABLE session_project(id INTEGER PRIMARY KEY,session_id TEXT,project_id TEXT);
+             INSERT INTO chat_session(session_id,session_title) VALUES('existing','Keep this conversation');
+             INSERT INTO session_project(session_id,project_id) VALUES('existing','native-project');",
+        )
+        .unwrap();
+        con.execute(
+            "INSERT INTO project VALUES('native-project', ?1)",
+            [test_workspace().to_str().unwrap()],
+        )
+        .unwrap();
         drop(con);
         let path = root.join("database.db");
         crypto::encrypt_to(&plain, &path, &[0x92; 32], SOURCE_BYTES).unwrap();
@@ -1480,22 +1494,16 @@ mod tests {
         let key = [0x92; 32];
         let original = digest(&path).unwrap();
         assert!(
-            install_at(
-                "trae",
-                &raw,
-                NEW,
-                Path::new("/project"),
-                &path,
-                &key,
-                || bail!("running")
-            )
+            install_at("trae", &raw, NEW, test_workspace(), &path, &key, || bail!(
+                "running"
+            ))
             .is_err()
         );
         assert_eq!(digest(&path).unwrap(), original);
-        let localized = localize(&raw, NEW, Path::new("/project")).unwrap();
+        let localized = localize(&raw, NEW, test_workspace()).unwrap();
         assert_eq!(
             localized,
-            localize(&localized, NEW, Path::new("/project")).unwrap()
+            localize(&localized, NEW, test_workspace()).unwrap()
         );
         let mut identities = BTreeSet::new();
         for record in canonical(&localized).unwrap() {
@@ -1506,7 +1514,7 @@ mod tests {
             "trae",
             &localized,
             NEW,
-            Path::new("/project"),
+            test_workspace(),
             &path,
             &key,
             || Ok(()),
@@ -1554,18 +1562,7 @@ mod tests {
                 .filter(|v| v["table"] == "chat_message_general")
                 .all(|v| v["visible"] == true)
         );
-        assert!(
-            install_at(
-                "trae",
-                &raw,
-                NEW,
-                Path::new("/project"),
-                &path,
-                &key,
-                || Ok(())
-            )
-            .is_err()
-        );
+        assert!(install_at("trae", &raw, NEW, test_workspace(), &path, &key, || Ok(())).is_err());
         let backups = fs::read_dir(root.path())
             .unwrap()
             .filter_map(|e| {
@@ -1631,7 +1628,7 @@ mod tests {
         for product in ["trae", "trae-cn"] {
             let adapter = crate::adapter::get(product).unwrap();
             let raw = adapter
-                .render_with(&session, OLD, Path::new("/project"), &details)
+                .render_with(&session, OLD, test_workspace(), &details)
                 .unwrap();
             let source = tempfile::tempdir_in(root.path()).unwrap();
             let path = fixture(source.path(), &raw);
@@ -1639,7 +1636,7 @@ mod tests {
                 product,
                 &raw,
                 NEW,
-                Path::new("/project"),
+                test_workspace(),
                 &path,
                 &[0x92; 32],
                 || Ok(()),
@@ -1685,7 +1682,7 @@ mod tests {
                         product,
                         &prefix,
                         NEW,
-                        Path::new("/project"),
+                        test_workspace(),
                         &destination_path,
                         &[0x92; 32],
                         || Ok(()),

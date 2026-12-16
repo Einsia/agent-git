@@ -499,7 +499,7 @@ pub(super) fn validate_image_history(records: &[Value]) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::adapter::{Adapter, Event, ToolDetail};
+    use crate::adapter::{Adapter, Event, ToolDetail, test_workspace};
     const ID: &str = "0123456789abcdef01234567";
 
     #[test]
@@ -526,7 +526,7 @@ mod tests {
             details.insert(
                 index,
                 ToolDetail {
-                    input: Some(json!({"file_path":"/fixture/file","session_id":ID})),
+                    input: Some(json!({"file_path":test_workspace().join("file"),"session_id":ID})),
                     output: output.map(str::to_owned),
                     error: failed,
                 },
@@ -544,7 +544,7 @@ mod tests {
             &super::super::TraeCn as &dyn Adapter,
         ] {
             let raw = adapter
-                .render_with(&session, ID, Path::new("/fixture"), &details)
+                .render_with(&session, ID, test_workspace(), &details)
                 .unwrap();
             let records: Vec<Value> = raw
                 .lines()
@@ -571,7 +571,7 @@ mod tests {
                 1
             );
             let localized = adapter
-                .localize(&raw, "abcdef0123456789abcdef01", Path::new("/fixture"))
+                .localize(&raw, "abcdef0123456789abcdef01", test_workspace())
                 .unwrap();
             let parsed = adapter.parse(&localized).unwrap();
             let actual = adapter.tool_details(&localized, &parsed, true);
@@ -599,7 +599,7 @@ mod tests {
             );
             assert!(values[3].error);
             let pi = crate::adapter::pi::Pi
-                .render_with(&parsed, "pi-restored-tools", Path::new("/fixture"), &actual)
+                .render_with(&parsed, "pi-restored-tools", test_workspace(), &actual)
                 .unwrap();
             for line in pi.lines() {
                 let row: Value = serde_json::from_str(line).unwrap();
@@ -628,7 +628,7 @@ mod tests {
             render(
                 &session,
                 ID,
-                Path::new("/fixture"),
+                test_workspace(),
                 "trae",
                 &ToolDetails::default()
             )
@@ -647,7 +647,7 @@ mod tests {
     #[test]
     fn pi_user_images_require_registration_and_keep_visible_model_pairing() {
         let data = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC";
-        let raw=[json!({"type":"session","version":3,"id":"pi-image","cwd":"/fixture"}),
+        let raw=[json!({"type":"session","version":3,"id":"pi-image","cwd":test_workspace()}),
             json!({"type":"message","id":"u","parentId":null,"message":{"role":"user","content":[
                 {"type":"text","text":"before"},{"type":"image","mimeType":"image/png","data":data},{"type":"text","text":"after"}]}}),
             json!({"type":"message","id":"a","parentId":"u","message":{"role":"assistant","stopReason":"stop","content":[{"type":"text","text":"recorded"}]}})]
@@ -655,12 +655,12 @@ mod tests {
         let pi = crate::adapter::pi::Pi;
         let session = pi.parse(&raw).unwrap();
         let details = pi.tool_details(&raw, &session, true);
-        assert!(render(&session, ID, Path::new("/fixture"), "trae", &details).is_err());
+        assert!(render(&session, ID, test_workspace(), "trae", &details).is_err());
         assert!(
             render_registered(
                 &session,
                 ID,
-                Path::new("/fixture"),
+                test_workspace(),
                 "trae",
                 &details,
                 &Default::default()
@@ -676,22 +676,15 @@ mod tests {
             digest,
             "bucket/i18n/account/image/content_png_1x1".into(),
         )]);
-        let restored = render_registered(
-            &session,
-            ID,
-            Path::new("/fixture"),
-            "trae",
-            &details,
-            &mapping,
-        )
-        .unwrap();
+        let restored =
+            render_registered(&session, ID, test_workspace(), "trae", &details, &mapping).unwrap();
         assert!(
             super::super::Trae
-                .install(&restored, ID, Path::new("/fixture"))
+                .install(&restored, ID, test_workspace())
                 .is_err()
         );
         let localized = super::super::Trae
-            .localize(&restored, "abcdef0123456789abcdef01", Path::new("/fixture"))
+            .localize(&restored, "abcdef0123456789abcdef01", test_workspace())
             .unwrap();
         let mut records: Vec<Value> = localized
             .lines()
@@ -719,7 +712,7 @@ mod tests {
         render_registered(
             &session,
             ID,
-            Path::new("/fixture"),
+            test_workspace(),
             "trae-cn",
             &details,
             &mapping,
