@@ -11,7 +11,8 @@ const DEFAULT_CLI: &str = "const DEFAULT_AGIT_CLI = \"agit\";";
 pub fn install_plugin() -> crate::Result<()> {
     let projects = crate::adapter::claude_code::projects_dir()?;
     let profile = projects.parent().context("Claude profile is unavailable")?;
-    install_at(profile, &std::env::current_exe()?)
+    let exe = crate::commands::setup::durable_exe().context("no persistent agit executable")?;
+    install_at(profile, Path::new(exe))
 }
 
 fn install_at(profile: &Path, executable: &Path) -> crate::Result<()> {

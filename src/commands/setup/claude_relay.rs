@@ -1,6 +1,6 @@
 //! Extend an existing Claude integration once, without reenabling hooks removed afterward.
 
-use super::{HOOK_FILE_LIMIT, HOOKS, carries_hook, claude_settings, exe_str, hook_arguments};
+use super::{HOOK_FILE_LIMIT, HOOKS, carries_hook, claude_settings, durable_exe, hook_arguments};
 use anyhow::{Context, ensure};
 use fs2::FileExt;
 use sha2::{Digest, Sha256};
@@ -28,7 +28,10 @@ pub(super) fn refresh() {
             settings == profile.join("settings.json") && fs::symlink_metadata(&profile)?.is_dir(),
             "only the standard user profile is migrated automatically"
         );
-        migrate(&settings, &crate::infra::config::agit_home()?, &exe_str())
+        let Some(exe) = durable_exe() else {
+            return Ok(false);
+        };
+        migrate(&settings, &crate::infra::config::agit_home()?, exe)
     })();
     match result {
         Ok(true) => crate::ui::info(format_args!(

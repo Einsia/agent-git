@@ -23,7 +23,7 @@ fn report(label: &str, result: crate::Result<()>) -> SetupReport {
 
 const AGY_GROUP: &str = "agentgit-cli";
 
-fn agy_hook_file() -> Option<std::path::PathBuf> {
+pub(super) fn agy_hook_file() -> Option<std::path::PathBuf> {
     Some(crate::infra::config::user_home()?.join(".gemini/config/hooks.json"))
 }
 
@@ -155,18 +155,22 @@ pub(super) fn hermes(exe: &str, kind: &str) -> SetupReport {
     result
 }
 
-pub(super) fn workbuddy_mcp(exe: &str) -> SetupReport {
-    let Ok(root) = crate::adapter::workbuddy::home() else {
-        return SetupReport::failure();
-    };
-    let path = [
+pub(super) fn workbuddy_mcp_path() -> Option<std::path::PathBuf> {
+    let root = crate::adapter::workbuddy::home().ok()?;
+    [
         root.join(".mcp.json"),
         root.join("mcp.json"),
         root.join(".codebuddy.json"),
     ]
     .into_iter()
     .find(|path| path.exists())
-    .unwrap_or_else(|| root.join(".mcp.json"));
+    .or_else(|| Some(root.join(".mcp.json")))
+}
+
+pub(super) fn workbuddy_mcp(exe: &str) -> SetupReport {
+    let Some(path) = workbuddy_mcp_path() else {
+        return SetupReport::failure();
+    };
     super::upsert_json_mcp(
         &path,
         "mcpServers",
@@ -289,9 +293,10 @@ pub(crate) fn bring_opencode_plugin_up() {
     let Some(path) = opencode_plugin_path() else {
         return;
     };
-    let exe = super::exe_str();
-    if opencode_plugin_state(&path, &exe) != OpencodePlugin::Current {
-        let _ = opencode_at(&path, &exe);
+    if let Some(exe) = super::durable_exe()
+        && opencode_plugin_state(&path, exe) != OpencodePlugin::Current
+    {
+        let _ = opencode_at(&path, exe);
     }
 }
 

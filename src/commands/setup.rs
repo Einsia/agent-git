@@ -282,6 +282,58 @@ fn run_setup(mut args: Args) -> CmdResult {
         args.mcp || all,
         args.agents_md,
     );
+    // Bare setup writes only for the runtimes installed here, so it creates no configuration
+    // folder for a tool the person does not have; what an earlier setup wrote stays. A refresh
+    // touches only what is already there, so it looks at every runtime.
+    let mut installed = presence::installed();
+    if args.new_runtimes {
+        // It follows a setup that happened: with none yet, or once the person declined it at the
+        // setup notice, an upgrade sets nothing up, since upgrading agit is no answer to that.
+        let off = skill_off::read();
+        if !off.contains("opencode")
+            && let Some(path) = native::opencode_plugin_path()
+            && path.is_file()
+        {
+            let Some(exe) = durable_exe() else {
+                return Ok(missing_executable(
+                    Targets::Named("opencode"),
+                    true,
+                    false,
+                    false,
+                ));
+            };
+            if native::opencode_plugin_state(&path, exe) == native::OpencodePlugin::Older
+                && !native::opencode_at(&path, exe).succeeded()
+            {
+                return Ok(ExitCode::Precondition);
+            }
+        }
+        if presence::record().declined_at.is_some()
+            || (off.is_empty() && !crate::adapter::setup_runtimes().any(runtime_set_up))
+        {
+            return Ok(ExitCode::Ok);
+        }
+        installed.retain(|id| !off.contains(*id) && !runtime_set_up(id));
+        // Nothing new is no news: `agit upgrade` runs this on every upgrade.
+        if installed.is_empty() {
+            return Ok(ExitCode::Ok);
+        }
+    }
+    let rt = match args.runtime.as_deref() {
+        Some(runtime) => Targets::Named(runtime),
+        None if args.all || args.installed_only => Targets::Every,
+        None => Targets::Installed(&installed),
+    };
+    // Resolve before any installer runs: even a failed registration can remove old entries.
+    let exe = if (hooks || mcp) && !matches!(rt, Targets::Installed([])) {
+        let Some(exe) = durable_exe() else {
+            return Ok(missing_executable(rt, hooks, mcp, repairs_hooks(&args)));
+        };
+        Some(exe)
+    } else {
+        None
+    };
+
     // Team memory reaches a conversation on its command line. A team-memory section in a Claude
     // Code memory index would reach every conversation started in that folder, whatever its
     // repository, so every setup takes out any it finds.
@@ -310,40 +362,6 @@ fn run_setup(mut args: Args) -> CmdResult {
         }
     }
 
-    // Bare setup writes only for the runtimes installed here, so it creates no configuration
-    // folder for a tool the person does not have; what an earlier setup wrote stays. A refresh
-    // touches only what is already there, so it looks at every runtime.
-    let mut installed = presence::installed();
-    if args.new_runtimes {
-        // It follows a setup that happened: with none yet, or once the person declined it at the
-        // setup notice, an upgrade sets nothing up, since upgrading agit is no answer to that.
-        let off = skill_off::read();
-        if !off.contains("opencode")
-            && let Some(path) = native::opencode_plugin_path()
-        {
-            let exe = exe_str();
-            if native::opencode_plugin_state(&path, &exe) == native::OpencodePlugin::Older
-                && !native::opencode_at(&path, &exe).succeeded()
-            {
-                return Ok(ExitCode::Precondition);
-            }
-        }
-        if presence::record().declined_at.is_some()
-            || (off.is_empty() && !crate::adapter::setup_runtimes().any(runtime_set_up))
-        {
-            return Ok(ExitCode::Ok);
-        }
-        installed.retain(|id| !off.contains(*id) && !runtime_set_up(id));
-        // Nothing new is no news: `agit upgrade` runs this on every upgrade.
-        if installed.is_empty() {
-            return Ok(ExitCode::Ok);
-        }
-    }
-    let rt = match args.runtime.as_deref() {
-        Some(runtime) => Targets::Named(runtime),
-        None if args.all || args.installed_only => Targets::Every,
-        None => Targets::Installed(&installed),
-    };
     if matches!(rt, Targets::Installed([])) && (hooks || skill || mcp) {
         ui::info(format_args!(
             "No runtime agit sets up is installed on this computer, so nothing was written for one. Set up one with `agit setup --runtime <runtime>`, or every runtime agit supports with `agit setup --all`."
@@ -355,24 +373,26 @@ fn run_setup(mut args: Args) -> CmdResult {
         (hooks, skill, mcp) = (false, false, false);
     }
     let mut report = SetupReport::default();
-    if repairs_hooks(&args) {
-        let repaired = repair_hooks(rt, &exe_str());
-        report.merge(repaired);
-        if super::json::requested() {
-            println!(
-                "{}",
-                serde_json::json!({"hook_files_repaired": repaired.changed})
-            );
+    if let Some(exe) = exe.filter(|_| hooks) {
+        if repairs_hooks(&args) {
+            let repaired = repair_hooks(rt, exe);
+            report.merge(repaired);
+            if super::json::requested() {
+                println!(
+                    "{}",
+                    serde_json::json!({"hook_files_repaired": repaired.changed})
+                );
+            }
+        } else {
+            report.merge(install_hooks(rt, exe));
         }
-    } else if hooks {
-        report.merge(install_hooks(rt));
     }
     if skill {
         report.merge(install_skill(rt, args.installed_only));
         report.merge(remove_home_sections());
     }
-    if mcp {
-        report.merge(register_mcp(rt));
+    if let Some(exe) = exe.filter(|_| mcp) {
+        report.merge(register_mcp(rt, exe));
     }
     if am {
         report.merge(append_agents_md());
@@ -408,10 +428,10 @@ fn run_setup(mut args: Args) -> CmdResult {
     }
     // OpenCode loads the plugin from outside agit's own folders, so a caller reading JSON is told
     // where it is, as a person reads it in the lines above.
-    if hooks
+    if let Some(exe) = exe.filter(|_| hooks)
         && super::json::requested()
         && let Some(path) = native::opencode_plugin_path().filter(|path| {
-            native::opencode_plugin_state(path, &exe_str()) == native::OpencodePlugin::Current
+            native::opencode_plugin_state(path, exe) == native::OpencodePlugin::Current
         })
     {
         println!("{}", serde_json::json!({"opencode_plugin": path}));
@@ -429,6 +449,80 @@ fn run_setup(mut args: Args) -> CmdResult {
         }
     }
     Ok(ExitCode::Ok)
+}
+
+fn missing_executable(runtime: Targets<'_>, hooks: bool, mcp: bool, repair: bool) -> ExitCode {
+    let reason = "No persistent agit executable found outside temporary and cache directories";
+    ui::error(&format!(
+        "{reason}. Hooks and MCP were left unchanged. Install agit with `npx -y create-agit@latest` and run `agit setup` again."
+    ));
+    if super::json::requested() {
+        let mut files = Vec::new();
+        let mut add = |id: &str, kind: &str, path: Option<PathBuf>| {
+            if runtime.wants(id) {
+                files.push(serde_json::json!({
+                    "runtime": id, "kind": kind, "path": path,
+                    "configured": false, "reason": reason
+                }));
+            }
+        };
+        if hooks {
+            for (id, _, path, _) in hook_files() {
+                add(id, "hooks", path);
+            }
+            for id in ["antigravity-cli", "antigravity-ide"] {
+                add(id, "hooks", native::agy_hook_file());
+            }
+            if !repair {
+                add("opencode", "hooks", native::opencode_plugin_path());
+                add("pi", "hooks", native::pi_extension_path());
+                add(
+                    "openclaw",
+                    "hooks",
+                    crate::adapter::openclaw::home()
+                        .ok()
+                        .map(|h| h.join("openclaw.json")),
+                );
+                add("hermes", "hooks", None);
+            }
+        }
+        if mcp {
+            add("claude-code", "mcp", claude_mcp::config_path());
+            add(
+                "codex",
+                "mcp",
+                codex_home_path().map(|h| h.join("config.toml")),
+            );
+            add(
+                "opencode",
+                "mcp",
+                home().map(|h| h.join(".config/opencode/opencode.json")),
+            );
+            add("cursor", "mcp", home().map(|h| h.join(".cursor/mcp.json")));
+            add("workbuddy", "mcp", native::workbuddy_mcp_path());
+            for id in ["antigravity-cli", "antigravity-ide"] {
+                add(
+                    id,
+                    "mcp",
+                    home().map(|h| h.join(".gemini/config/mcp_config.json")),
+                );
+            }
+            add(
+                "gemini-cli",
+                "mcp",
+                crate::adapter::gemini_cli::home()
+                    .ok()
+                    .map(|h| h.join("settings.json")),
+            );
+            add("hermes", "mcp", None);
+        }
+        let mut result = serde_json::json!({"files": files});
+        if repair {
+            result["hook_files_repaired"] = 0.into();
+        }
+        println!("{result}");
+    }
+    ExitCode::Precondition
 }
 
 /// What a person does after setup: sign in, turn a project folder on, and the quickstart. The
@@ -625,15 +719,14 @@ fn hook_arguments(argv: &[&str], runtime: Option<&str>) -> String {
 
 /// Runtime hook configuration. Each runtime-owned file is merged idempotently, so one hook is
 /// never written twice, including when agit now runs from another executable path.
-fn install_hooks(runtime: Targets<'_>) -> SetupReport {
+fn install_hooks(runtime: Targets<'_>, exe: &str) -> SetupReport {
     let mut report = SetupReport::default();
     let mut configured_files = false;
-    let exe = exe_str();
 
     if runtime.wants("claude-code") {
         match claude_settings() {
             Some(path) => {
-                let installed = install_hook_file(&path, "Claude Code", &exe, None, CLAUDE_HOOKS);
+                let installed = install_hook_file(&path, "Claude Code", exe, None, CLAUDE_HOOKS);
                 configured_files |= installed.items > 0;
                 report.merge(installed);
             }
@@ -651,7 +744,7 @@ fn install_hooks(runtime: Targets<'_>) -> SetupReport {
         match codex_hooks_capability() {
             Some(capability) => match codex_home_path().map(|h| h.join("hooks.json")) {
                 Some(path) => {
-                    let installed = install_hook_file(&path, "Codex", &exe, Some("codex"), &[]);
+                    let installed = install_hook_file(&path, "Codex", exe, Some("codex"), &[]);
                     configured_files |= installed.items > 0;
                     report.merge(installed);
                     if installed.succeeded() {
@@ -689,7 +782,7 @@ fn install_hooks(runtime: Targets<'_>) -> SetupReport {
                 let installed = install_hook_file(
                     &root.join("settings.json"),
                     "WorkBuddy",
-                    &exe,
+                    exe,
                     Some("workbuddy"),
                     &[],
                 );
@@ -706,7 +799,7 @@ fn install_hooks(runtime: Targets<'_>) -> SetupReport {
                 let installed = install_hook_events(
                     &root.join("settings.json"),
                     "Gemini CLI",
-                    &exe,
+                    exe,
                     Some("gemini-cli"),
                     GEMINI_HOOKS,
                     &[],
@@ -718,7 +811,7 @@ fn install_hooks(runtime: Targets<'_>) -> SetupReport {
         }
     }
     if runtime.wants("antigravity-cli") || runtime.wants("antigravity-ide") {
-        report.merge(native::agy(&exe, false));
+        report.merge(native::agy(exe, false));
     }
     for id in ["hermes", "openclaw"] {
         if runtime.wants(id)
@@ -726,9 +819,9 @@ fn install_hooks(runtime: Targets<'_>) -> SetupReport {
                 || crate::adapter::get(id).is_ok_and(|adapter| adapter.available()))
         {
             report.merge(if id == "hermes" {
-                native::hermes(&exe, "hooks")
+                native::hermes(exe, "hooks")
             } else {
-                native::openclaw(&exe)
+                native::openclaw(exe)
             });
         }
     }
@@ -736,13 +829,13 @@ fn install_hooks(runtime: Targets<'_>) -> SetupReport {
         && (runtime.named("opencode")
             || crate::adapter::get("opencode").is_ok_and(|adapter| adapter.available()))
     {
-        report.merge(native::opencode(&exe));
+        report.merge(native::opencode(exe));
     }
     if runtime.wants("pi")
         && (runtime.named("pi")
             || crate::adapter::get("pi").is_ok_and(|adapter| adapter.available()))
     {
-        report.merge(native::pi(&exe));
+        report.merge(native::pi(exe));
     }
 
     if configured_files {
@@ -2119,17 +2212,16 @@ fn remove_marked_block_if_versioned(
 
 /// MCP registration writes each runtime's native configuration. All of it is idempotent, and a
 /// failed configuration write propagates.
-fn register_mcp(runtime: Targets<'_>) -> SetupReport {
-    let exe = exe_str();
+fn register_mcp(runtime: Targets<'_>, exe: &str) -> SetupReport {
     let mut report = SetupReport::default();
 
     if runtime.wants("claude-code") {
-        report.merge(claude_mcp::register(&exe));
+        report.merge(claude_mcp::register(exe));
     }
 
     if runtime.wants("codex") {
         if let Some(p) = codex_home_path().map(|h| h.join("config.toml")) {
-            report.merge(upsert_codex_mcp(&p, &exe));
+            report.merge(upsert_codex_mcp(&p, exe));
         } else {
             ui::warning("cannot install Codex MCP: HOME and CODEX_HOME are not set");
             report.merge(SetupReport::failure());
@@ -2169,19 +2261,19 @@ fn register_mcp(runtime: Targets<'_>) -> SetupReport {
     }
 
     if runtime.wants("workbuddy") {
-        report.merge(native::workbuddy_mcp(&exe));
+        report.merge(native::workbuddy_mcp(exe));
     }
     if runtime.wants("gemini-cli") {
-        report.merge(native::gemini_mcp(&exe));
+        report.merge(native::gemini_mcp(exe));
     }
     if runtime.wants("antigravity-cli") || runtime.wants("antigravity-ide") {
-        report.merge(native::antigravity_mcp(&exe));
+        report.merge(native::antigravity_mcp(exe));
     }
     if runtime.wants("hermes")
         && (runtime.named("hermes")
             || crate::adapter::get("hermes").is_ok_and(|adapter| adapter.available()))
     {
-        report.merge(native::hermes(&exe, "mcp"));
+        report.merge(native::hermes(exe, "mcp"));
     }
     if runtime.named("openclaw") {
         ui::info(format_args!(
@@ -2595,49 +2687,42 @@ fn home() -> Option<PathBuf> {
     crate::infra::config::user_home()
 }
 
-/// The path hooks and MCP entries run agit by: the `agit` on `PATH` that is this executable, such
-/// as an installer's link in `~/.local/bin`, rather than the file the link resolves to. Codex
-/// trusts a hook by its exact command, so a command that names the resolved file loses that trust
-/// whenever an update moves the file, and an untrusted hook saves nothing. Without such a link the
-/// executable's own path is used, except one a cache cleanup or temporary directory removes, for
-/// which another `agit` on `PATH` is preferred; setup says which path it wrote either way.
-pub(crate) fn exe_str() -> String {
-    static CHOSEN: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    CHOSEN
-        .get_or_init(|| {
-            let Ok(current) = std::env::current_exe() else {
-                return "agit".into();
-            };
-            let path = std::env::var_os("PATH");
-            match hook_executable(&current, path.as_deref()) {
-                Chosen::Link(link) => link.display().to_string(),
-                Chosen::Itself => {
-                    if !ui::quiet() {
-                        ui::hint(&format!(
+/// A command stays approved across upgrades only if it names the lasting launcher, not the
+/// versioned file behind it. Neither a temporary executable nor a link to it can outlive cleanup.
+pub(crate) fn durable_exe() -> Option<&'static str> {
+    static CHOSEN: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    CHOSEN.get_or_init(|| {
+        let path = std::env::var_os("PATH");
+        let Ok(current) = std::env::current_exe() else {
+            return agit_on_path()?.into_os_string().into_string().ok();
+        };
+        let chosen = match hook_executable(&current, path.as_deref()) {
+            Chosen::Link(link) => link,
+            Chosen::Itself => {
+                if !ui::quiet() {
+                    ui::hint(&format!(
                         "hooks and MCP run {}, which is not on PATH; run `agit setup` again if you move it",
-                            current.display()
-                        ));
-                    }
-                    current.display().to_string()
-                }
-                Chosen::OtherOnPath(other) => {
-                    ui::warning(&format!(
-                        "this agit runs from {}, which a cache cleanup removes; hooks and MCP run {} from PATH instead",
-                        current.display(),
-                        other.display()
-                    ));
-                    other.display().to_string()
-                }
-                Chosen::Ephemeral => {
-                    ui::warning(&format!(
-                        "hooks and MCP run {}, which a cache cleanup removes, and then nothing is saved; install agit with `npx -y create-agit@latest` and run `agit setup` again",
                         current.display()
                     ));
-                    current.display().to_string()
                 }
+                current
             }
-        })
-        .clone()
+            Chosen::OtherOnPath(other) => {
+                ui::warning(&format!(
+                    "this agit runs from {}, which a cache cleanup removes; hooks and MCP run {} from PATH instead",
+                    current.display(), other.display()
+                ));
+                other
+            }
+            Chosen::Ephemeral => return None,
+        };
+        chosen.into_os_string().into_string().ok()
+    }).as_deref()
+}
+
+/// Read-only plugin comparisons also work when there is no lasting installation.
+pub(crate) fn exe_str() -> String {
+    durable_exe().unwrap_or("agit").to_owned()
 }
 
 #[derive(Debug, PartialEq)]
@@ -2661,60 +2746,120 @@ fn choose_executable(
     path: Option<&std::ffi::OsStr>,
     ephemeral: &dyn Fn(&Path) -> bool,
 ) -> Chosen {
-    if let Some(link) = launcher_on_path(current, path, ephemeral) {
-        return Chosen::Link(link);
+    let mut candidates = lasting_candidates(path, ephemeral);
+    if ephemeral(current) {
+        return candidates
+            .next()
+            .map_or(Chosen::Ephemeral, Chosen::OtherOnPath);
     }
-    if !ephemeral(current) {
-        return Chosen::Itself;
-    }
-    let name = current.file_name().unwrap_or_default();
+    let Ok(target) = current.canonicalize() else {
+        return candidates
+            .next()
+            .map_or(Chosen::Ephemeral, Chosen::OtherOnPath);
+    };
+    candidates
+        .find(|candidate| {
+            candidate.canonicalize().ok().as_ref() == Some(&target)
+                || launches(candidate, current, &target)
+        })
+        .map_or(Chosen::Itself, Chosen::Link)
+}
+
+fn lasting_candidates<'a>(
+    path: Option<&'a std::ffi::OsStr>,
+    ephemeral: &'a dyn Fn(&Path) -> bool,
+) -> impl Iterator<Item = PathBuf> + 'a {
+    let name = format!("agit{}", std::env::consts::EXE_SUFFIX);
     path.map(std::env::split_paths)
         .into_iter()
         .flatten()
         .filter(|dir| dir.is_absolute())
-        .map(|dir| dir.join(name))
-        .find(|candidate| candidate.is_file() && !ephemeral(candidate))
-        .map_or(Chosen::Ephemeral, Chosen::OtherOnPath)
+        .map(move |dir| dir.join(&name))
+        .filter(move |candidate| {
+            let Ok(meta) = candidate.metadata() else {
+                return false;
+            };
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                if meta.permissions().mode() & 0o111 == 0 {
+                    return false;
+                }
+            }
+            meta.is_file() && !ephemeral(candidate)
+        })
 }
 
-/// Whether a path lies where a cleanup removes it: a temporary directory or npm's caches, such as
-/// the copy `npx` runs.
+/// Check both names: a disposable link to a stable file and a stable link to a disposable file
+/// both stop working after cleanup. Installer launchers can also name a cache in a shell exec.
 fn ephemeral(path: &Path) -> bool {
-    // The directory decides, not where a link in it points: a link that npx puts on PATH lives
-    // in its cache, and an installer's link lives in a directory that stays.
-    let path = match (
-        path.parent().and_then(|dir| dir.canonicalize().ok()),
-        path.file_name(),
-    ) {
-        (Some(dir), Some(name)) => dir.join(name),
-        _ => path.to_path_buf(),
-    };
-    let temp = std::env::temp_dir();
-    let temp = temp.canonicalize().unwrap_or(temp);
-    let text = path.to_string_lossy().replace('\\', "/");
-    path.starts_with(&temp)
-        || ["/tmp/", "/private/tmp/", "/var/folders/"]
-            .iter()
-            .any(|prefix| text.starts_with(prefix))
-        || ["/_npx/", "/.npm/", "/npm-cache/"]
-            .iter()
-            .any(|part| text.contains(part))
+    if disposable_path(path) || path.canonicalize().is_ok_and(|p| disposable_path(&p)) {
+        return true;
+    }
+    launcher_text(path).is_some_and(|text| {
+        text.lines().filter_map(exec_program).any(|program| {
+            let target = Path::new(&program);
+            disposable_path(target) || target.canonicalize().is_ok_and(|p| disposable_path(&p))
+        })
+    })
 }
 
-fn launcher_on_path(
-    current: &Path,
-    path: Option<&std::ffi::OsStr>,
-    ephemeral: &dyn Fn(&Path) -> bool,
-) -> Option<PathBuf> {
-    let target = current.canonicalize().ok()?;
-    let name = current.file_name()?;
-    std::env::split_paths(path?)
-        .filter(|dir| dir.is_absolute())
-        .map(|dir| dir.join(name))
-        .find(|candidate| {
-            !ephemeral(candidate)
-                && (candidate.canonicalize().ok().as_ref() == Some(&target)
-                    || launches(candidate, current, &target))
+fn disposable_path(path: &Path) -> bool {
+    let text = path
+        .to_string_lossy()
+        .replace('\\', "/")
+        .to_ascii_lowercase();
+    if [
+        "/tmp/",
+        "/private/tmp/",
+        "/var/tmp/",
+        "/private/var/tmp/",
+        "/var/folders/",
+        "/private/var/folders/",
+    ]
+    .iter()
+    .any(|root| text.starts_with(root))
+        || [
+            "/_npx/",
+            "/.npm/",
+            "/npm-cache/",
+            "/_cacache/",
+            "/.cache/",
+            "/library/caches/",
+            "/pnpm/dlx/",
+            "/pnpm/store/",
+            "/.pnpm-store/",
+            "/.yarn/cache/",
+            "/yarn/cache/",
+            "/.bun/install/cache/",
+            "/.bunx/",
+            "/pnpm-cache/",
+            "/yarn-cache/",
+        ]
+        .iter()
+        .any(|part| text.contains(part))
+    {
+        return true;
+    }
+    let roots = [
+        "XDG_CACHE_HOME",
+        "npm_config_cache",
+        "NPM_CONFIG_CACHE",
+        "YARN_CACHE_FOLDER",
+        "PNPM_STORE_DIR",
+        "BUN_INSTALL_CACHE_DIR",
+        "UV_CACHE_DIR",
+    ];
+    std::iter::once(std::env::temp_dir())
+        .chain(
+            roots
+                .into_iter()
+                .filter_map(std::env::var_os)
+                .map(PathBuf::from),
+        )
+        .filter(|root| root.is_absolute())
+        .any(|root| {
+            path.starts_with(&root) || root.canonicalize().is_ok_and(|p| path.starts_with(p))
         })
 }
 
@@ -2722,11 +2867,7 @@ fn launcher_on_path(
 /// removes. An installer that `npx` runs puts its cached copy first on `PATH`; stopping there finds
 /// no lasting `agit`, and the person's approved hooks are then moved to the copy running setup.
 fn agit_on_path() -> Option<PathBuf> {
-    let name = format!("agit{}", std::env::consts::EXE_SUFFIX);
-    std::env::split_paths(&std::env::var_os("PATH")?)
-        .filter(|dir| dir.is_absolute())
-        .map(|dir| dir.join(&name))
-        .find(|candidate| candidate.is_file() && !ephemeral(candidate))
+    lasting_candidates(std::env::var_os("PATH").as_deref(), &ephemeral).next()
 }
 
 /// Whether an existing hook's executable runs the agit setup would write, so the hook stays byte
@@ -2769,21 +2910,24 @@ fn same_program(existing: &Path, current: &Path, ephemeral: &dyn Fn(&Path) -> bo
 /// not. The script stays where it is when an update points it at another build, so hooks that run
 /// it keep their command.
 fn launches(candidate: &Path, current: &Path, target: &Path) -> bool {
+    launcher_text(candidate).is_some_and(|text| {
+        text.lines().filter_map(exec_program).any(|program| {
+            let program = Path::new(&program);
+            program == current || program.canonicalize().ok().as_deref() == Some(target)
+        })
+    })
+}
+
+fn launcher_text(candidate: &Path) -> Option<String> {
     const LAUNCHER_LIMIT: u64 = 4096;
     if !candidate
         .metadata()
         .is_ok_and(|meta| meta.is_file() && meta.len() <= LAUNCHER_LIMIT)
     {
-        return false;
+        return None;
     }
-    let Ok(text) = std::fs::read_to_string(candidate) else {
-        return false;
-    };
-    text.starts_with("#!")
-        && text.lines().filter_map(exec_program).any(|program| {
-            let program = Path::new(&program);
-            program == current || program.canonicalize().ok().as_deref() == Some(target)
-        })
+    let text = std::fs::read_to_string(candidate).ok()?;
+    text.starts_with("#!").then_some(text)
 }
 
 /// The program a shell `exec` line runs: its first word, with quotes and backslashes removed the
@@ -2965,6 +3109,10 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn hooks_run_agit_by_a_path_that_outlives_updates() {
+        use std::os::unix::fs::PermissionsExt;
+        let executable = |file: &Path| {
+            std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o755)).unwrap();
+        };
         let root = tempfile::tempdir().unwrap();
         let dir = |name: &str| {
             let dir = root.path().join(name);
@@ -2975,9 +3123,11 @@ mod tests {
             (dir("release"), dir("bin"), dir("npx-cache"), dir("other"));
         let binary = release.join("agit");
         std::fs::write(&binary, b"").unwrap();
+        executable(&binary);
         std::os::unix::fs::symlink(&binary, bin.join("agit")).unwrap();
         let cached = cache.join("agit");
         std::fs::write(&cached, b"").unwrap();
+        executable(&cached);
         let in_cache = |path: &Path| path.starts_with(&cache);
         let path = |dirs: &[&Path]| std::env::join_paths(dirs).unwrap();
 
@@ -2992,6 +3142,7 @@ mod tests {
             format!("#!/bin/sh\nexec {} \"$@\"\n", binary.display()),
         )
         .unwrap();
+        executable(&launcher.join("agit"));
         assert_eq!(
             choose_executable(&binary, Some(&path(&[&launcher])), &in_cache),
             Chosen::Link(launcher.join("agit"))
@@ -3001,6 +3152,11 @@ mod tests {
             Chosen::Itself
         );
         std::fs::write(other.join("agit"), b"").unwrap();
+        assert_eq!(
+            choose_executable(&cached, Some(&path(&[&other])), &in_cache),
+            Chosen::Ephemeral
+        );
+        executable(&other.join("agit"));
         assert_eq!(
             choose_executable(&cached, Some(&path(&[&cache, &other])), &in_cache),
             Chosen::OtherOnPath(other.join("agit"))
@@ -3058,9 +3214,18 @@ mod tests {
             Some("/opt/\"q\"/agit".into())
         );
         assert!(ephemeral(&std::env::temp_dir().join("agit")));
-        assert!(ephemeral(Path::new(
-            "/Users/me/.npm/_npx/0a1b/node_modules/.bin/agit"
-        )));
+        for file in [
+            "/Users/me/.npm/_npx/0a1b/node_modules/.bin/agit",
+            "/tmp/agit",
+            "/private/tmp/agit",
+            "/var/folders/x/T/agit",
+            "/private/var/folders/x/T/agit",
+            "/Users/me/Library/Caches/pnpm/dlx/agit",
+            "/home/me/.yarn/cache/agit",
+            "/home/me/.bun/install/cache/agit",
+        ] {
+            assert!(ephemeral(Path::new(file)), "{file}");
+        }
         assert!(!ephemeral(Path::new("/usr/local/bin/agit")));
     }
 
