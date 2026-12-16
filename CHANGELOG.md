@@ -8,6 +8,15 @@ its [GitHub Release](https://github.com/Einsia/agent-git/releases), and the
 
 ## [Unreleased]
 
+## [0.2.87] - 2026-12-16
+
+### Fixed
+
+- `agit import` now finds oh-my-pi (OMP) sessions alongside Pi sessions.
+  Use either `--from omp` or `--from pi` to list and import sessions from
+  both default directories. Set `PI_CODING_AGENT_DIR` to search only the
+  specified agent directory.
+
 ## [0.2.86] - 2026-12-16
 
 ### Added
