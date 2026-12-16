@@ -24,7 +24,7 @@ import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { cpSync, existsSync, mkdirSync, mkdtempSync, rmSync, readFileSync, readdirSync, chmodSync, copyFileSync, symlinkSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
-import { tmpdir } from 'node:os'
+import { homedir } from 'node:os'
 import { delimiter, dirname, join, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { protectWindowsSmokeHome } from '../scripts/windows-smoke-home.mjs'
@@ -51,8 +51,10 @@ if (!key) {
   process.exit(1)
 }
 
-const work = mkdtempSync(join(tmpdir(), 'agit-npm-smoke-'))
-const nm = join(work, 'node_modules', '@einsia')
+// Setup rejects commands under the system temp directory. Only the npx source belongs in a cache.
+const work = mkdtempSync(join(homedir(), '.agit-npm-smoke-'))
+const modules = join(work, '_npx', 'smoke', 'node_modules')
+const nm = join(modules, '@einsia')
 const home = join(work, 'home')
 protectWindowsSmokeHome(work)
 mkdirSync(home, { recursive: true })
@@ -108,8 +110,8 @@ cpSync(join(root, 'npm'), join(mainPkg, 'npm'), {
 })
 const mainShim = join(mainPkg, 'npm', 'shim.js')
 
-mkdirSync(join(work, 'node_modules', 'create-agit'), { recursive: true })
-cpSync(join(root, 'npm', 'create-agit'), join(work, 'node_modules', 'create-agit'), { recursive: true })
+const installer = join(modules, 'create-agit', 'bin.mjs')
+cpSync(join(root, 'npm', 'create-agit'), dirname(installer), { recursive: true })
 
 const version = process.env.AGIT_NPM_SMOKE_VERSION || readFileSync(join(root, 'Cargo.toml'), 'utf8').match(/\[package\][\s\S]*?version\s*=\s*"([^"]+)"/)[1]
 
@@ -141,14 +143,14 @@ for (const source of ['trae', 'trae-cn', 'doubao-work']) {
   mkdirSync(join(home, '.claude'), { recursive: true })
   // npx starts the installer with its cache's node_modules/.bin ahead of the person's PATH, and
   // that folder links agit to the shim; the person's shell selects no agit there.
-  const npxBin = join(work, 'node_modules', '.bin')
+  const npxBin = join(modules, '.bin')
   const posix = process.platform !== 'win32'
   if (posix) {
     mkdirSync(npxBin, { recursive: true })
     chmodSync(mainShim, 0o755)
     symlinkSync(mainShim, join(npxBin, 'agit'))
   }
-  const r = spawnSync('node', [join(work, 'node_modules', 'create-agit', 'bin.mjs'), '--acquisition-id', acquisitionId, '--campaign-url', 'https://example.test/?utm_source=docs&utm_campaign=launch&utm_creative_format=video&gclid=click&token=private-campaign-canary'], {
+  const r = spawnSync('node', [installer, '--acquisition-id', acquisitionId, '--campaign-url', 'https://example.test/?utm_source=docs&utm_campaign=launch&utm_creative_format=video&gclid=click&token=private-campaign-canary'], {
     encoding: 'utf8',
     env: { ...env, AGIT_TELEMETRY_HOST: 'http://127.0.0.1:9', AGIT_TELEMETRY_KEY: 'synthetic', ...(posix ? { PATH: `${npxBin}${delimiter}${env.PATH}` } : {}) },
     cwd: home,
@@ -185,7 +187,7 @@ for (const source of ['trae', 'trae-cn', 'doubao-work']) {
         mkdirSync(shadow, { recursive: true })
         symlinkSync(bin, join(shadow, 'agit'))
       }
-      const again = spawnSync('node', [join(work, 'node_modules', 'create-agit', 'bin.mjs')], { env: { ...env, ...(posix ? { PATH: `${shadow}${delimiter}${env.PATH}` } : {}) }, encoding: 'utf8', cwd: home })
+      const again = spawnSync('node', [installer], { env: { ...env, ...(posix ? { PATH: `${shadow}${delimiter}${env.PATH}` } : {}) }, encoding: 'utf8', cwd: home })
       check('reinstallation with npm yes preserves an opt-out', again.status === 0 && JSON.parse(readFileSync(preferences, 'utf8')).preference === 'disabled', again.stderr)
       if (posix) check('an agit ahead of the installed one on PATH is named', again.stdout.includes(`selects another agit at ${join(shadow, 'agit')}`), again.stdout)
     }
@@ -199,7 +201,7 @@ for (const source of ['trae', 'trae-cn', 'doubao-work']) {
   writeFileSync(join(failedHome, '.local'), 'block directory creation')
   const failedEnv = { ...env, HOME: failedHome, USERPROFILE: failedHome, AGIT_HOME: join(failedHome, '.agit'),
     AGIT_TELEMETRY_HOST: 'http://127.0.0.1:9', AGIT_TELEMETRY_KEY: 'synthetic' }
-  const result = spawnSync('node', [join(work, 'node_modules', 'create-agit', 'bin.mjs')], { env: failedEnv, encoding: 'utf8', cwd: failedHome })
+  const result = spawnSync('node', [installer], { env: failedEnv, encoding: 'utf8', cwd: failedHome })
   const queue = join(failedHome, '.agit', 'telemetry', 'queue.json')
   const events = existsSync(queue) ? JSON.parse(readFileSync(queue, 'utf8')).entries.map(entry => entry.event) : []
   check('failed durable copy emits a classified failure without an installation receipt', result.status === 1 &&

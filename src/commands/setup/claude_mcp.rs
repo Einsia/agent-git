@@ -38,7 +38,7 @@ pub(crate) enum Health {
 
 /// The file Claude Code reads: a legacy `.config.json` in its configuration directory wins, and
 /// otherwise `.claude.json` sits in `CLAUDE_CONFIG_DIR` or the home directory.
-fn config_path() -> Option<PathBuf> {
+pub(super) fn config_path() -> Option<PathBuf> {
     let configured = std::env::var_os("CLAUDE_CONFIG_DIR")
         .filter(|value| !value.is_empty())
         .map(PathBuf::from);

@@ -51,7 +51,11 @@ fn hook(event: &str, command: &str, enabled: bool, trust: &str) -> serde_json::V
 }
 
 fn agit(home: &Path, path: &str, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_agit"))
+    run(Path::new(env!("CARGO_BIN_EXE_agit")), home, path, args)
+}
+
+fn run(binary: &Path, home: &Path, path: &str, args: &[&str]) -> Output {
+    Command::new(binary)
         .args(args)
         .env_clear_local()
         .env("PATH", path)
@@ -68,6 +72,95 @@ fn agit(home: &Path, path: &str, args: &[&str]) -> Output {
         .current_dir(home)
         .output()
         .unwrap()
+}
+
+/// A cached installer must fail before replacing approved commands or adding an MCP entry.
+/// A link outside the cache still breaks when its target disappears.
+#[test]
+fn cache_only_setup_leaves_hooks_and_mcp_untouched_and_reports_the_files() {
+    let root = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let home = root.path();
+    let cached = home.join("_npx/run/agit");
+    std::fs::create_dir_all(cached.parent().unwrap()).unwrap();
+    std::fs::copy(env!("CARGO_BIN_EXE_agit"), &cached).unwrap();
+    let tools = home.join("bin");
+    executable(&tools.join("codex"), FAKE_CODEX);
+    std::os::unix::fs::symlink(&cached, tools.join("agit")).unwrap();
+    let file = home.join(".codex/hooks.json");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    let original = r#"{"hooks":{"Stop":[{"hooks":[{"command":"/old/agit hooks settle --runtime codex","type":"command"}]}]}}"#;
+    std::fs::write(&file, original).unwrap();
+    let out = run(
+        &cached,
+        home,
+        &format!("{}:/usr/bin:/bin", tools.display()),
+        &["setup", "--runtime", "codex", "--hooks", "--mcp", "--json"],
+    );
+    assert!(!out.status.success(), "{out:?}");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), original);
+    assert!(!home.join(".codex/config.toml").exists());
+    let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(json["ok"], false);
+    let files = json["result"]["value"]["files"].as_array().unwrap();
+    for name in ["hooks.json", "config.toml"] {
+        assert!(
+            files.iter().any(|entry| {
+                entry["path"]
+                    .as_str()
+                    .is_some_and(|path| path.ends_with(name))
+                    && entry["configured"] == false
+                    && entry["reason"]
+                        .as_str()
+                        .is_some_and(|s| s.contains("cache"))
+            }),
+            "{json}"
+        );
+    }
+    assert!(json.to_string().contains("npx -y create-agit@latest"));
+}
+
+#[test]
+fn cached_setup_installs_both_codex_commands_from_the_durable_path_entry() {
+    let root = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let home = root.path();
+    let cached = home.join(".cache/pnpm/dlx/run/agit");
+    std::fs::create_dir_all(cached.parent().unwrap()).unwrap();
+    std::fs::copy(env!("CARGO_BIN_EXE_agit"), &cached).unwrap();
+    let tools = home.join("bin");
+    let installed = tools.join("agit");
+    executable(&installed, "#!/bin/sh\nprintf '%s' \"$*\"\n");
+    executable(&tools.join("codex"), FAKE_CODEX);
+    let out = run(
+        &cached,
+        home,
+        &format!(
+            "{}:{}:/usr/bin:/bin",
+            cached.parent().unwrap().display(),
+            tools.display()
+        ),
+        &["setup", "--runtime", "codex", "--hooks"],
+    );
+    assert!(out.status.success(), "{out:?}");
+    std::fs::remove_file(&cached).unwrap();
+    let doc: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(home.join(".codex/hooks.json")).unwrap()).unwrap();
+    for (event, action) in [("SessionStart", "ingest"), ("Stop", "settle")] {
+        let command = doc["hooks"][event][0]["hooks"][0]["command"]
+            .as_str()
+            .unwrap();
+        let hook = Command::new("/bin/sh")
+            .env_clear_local()
+            .env("HOME", home)
+            .env("PATH", "/usr/bin:/bin")
+            .args(["-c", command])
+            .output()
+            .unwrap();
+        assert!(hook.status.success(), "{command}: {hook:?}");
+        assert_eq!(
+            hook.stdout,
+            format!("hooks {action} --runtime codex").as_bytes()
+        );
+    }
 }
 
 /// Hooks naming the `agit` a shell runs by name stay byte for byte when setup runs from another
