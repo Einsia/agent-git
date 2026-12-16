@@ -1,4 +1,4 @@
-//! Pi (pi-coding-agent) transcripts.
+//! Pi (pi-coding-agent) and OMP (oh-my-pi) transcripts.
 //!
 //! Pi writes one append-only JSONL per session under its agent directory
 //! (`PI_CODING_AGENT_DIR`, or `~/.pi/agent` otherwise), in
@@ -30,15 +30,24 @@ const VERSION: u64 = 3;
 /// What Pi names a tool when a call's name did not survive the conversion.
 const UNKNOWN_TOOL: &str = "unknown";
 
-/// The runtime's own directory: `PI_CODING_AGENT_DIR` when it is set and not empty, otherwise
-/// `~/.pi/agent`.
+fn configured_home() -> Option<PathBuf> {
+    std::env::var_os("PI_CODING_AGENT_DIR")
+        .filter(|root| !root.is_empty())
+        .map(PathBuf::from)
+}
+
+/// Writes and setup target Pi unless the user explicitly selects another agent directory.
 pub fn home() -> Result<PathBuf> {
-    if let Some(root) = std::env::var_os("PI_CODING_AGENT_DIR").filter(|root| !root.is_empty()) {
-        return Ok(PathBuf::from(root));
+    configured_home()
+        .or_else(|| crate::infra::config::user_home().map(|root| root.join(".pi/agent")))
+        .context("the user home is not set")
+}
+
+pub(super) fn omp_sessions_dir() -> Option<PathBuf> {
+    if configured_home().is_some() {
+        return None;
     }
-    Ok(crate::infra::config::user_home()
-        .context("the user home is not set")?
-        .join(".pi/agent"))
+    Some(crate::infra::config::user_home()?.join(".omp/agent/sessions"))
 }
 
 /// Where a Pi this build knows keeps its session files.
@@ -55,112 +64,174 @@ fn moved_sessions_dir() -> Option<PathBuf> {
         .filter(|dir| dir.is_absolute())
 }
 
-/// Whether `path` is a Pi session file agit may read: a regular `.jsonl` file named
-/// `<timestamp>_<id>.jsonl`, in a project folder (`--<cwd>--`) of Pi's sessions folder or directly
-/// in the folder `PI_CODING_AGENT_SESSION_DIR` names, judged by where it really is, and opening
-/// with a Pi session header. Any other path a caller names is not read.
-pub fn is_session_file(path: &Path) -> bool {
-    is_session_file_in(
-        sessions_dir().ok().as_deref(),
-        moved_sessions_dir().as_deref(),
-        path,
-    )
+#[derive(Clone, Copy)]
+enum Layout {
+    Pi,
+    // OMP and explicit agent directories can use either project naming convention.
+    Project,
+    Flat,
 }
 
-/// [`is_session_file`] for Pi's sessions folder `sessions` and the folder `moved` that
-/// `PI_CODING_AGENT_SESSION_DIR` names.
-fn is_session_file_in(sessions: Option<&Path>, moved: Option<&Path>, path: &Path) -> bool {
+struct Root {
+    dir: PathBuf,
+    layout: Layout,
+}
+
+fn roots() -> Result<Vec<Root>> {
+    let mut roots = vec![Root {
+        dir: sessions_dir()?,
+        layout: if configured_home().is_some() {
+            Layout::Project
+        } else {
+            Layout::Pi
+        },
+    }];
+    if let Some(dir) = omp_sessions_dir() {
+        roots.push(Root {
+            dir,
+            layout: Layout::Project,
+        });
+    }
+    if let Some(dir) = moved_sessions_dir() {
+        roots.push(Root {
+            dir,
+            layout: Layout::Flat,
+        });
+    }
+    Ok(roots)
+}
+
+pub(super) fn named_id(path: &Path) -> Option<&str> {
+    let (stamp, id) = path
+        .file_name()?
+        .to_str()?
+        .strip_suffix(".jsonl")?
+        .split_once('_')?;
+    (!stamp.is_empty() && valid_id(id)).then_some(id)
+}
+
+impl Root {
+    fn depth(&self) -> usize {
+        match self.layout {
+            Layout::Flat => 1,
+            Layout::Pi | Layout::Project => 2,
+        }
+    }
+
+    fn contains(&self, real: &Path) -> bool {
+        let Ok(root) = self.dir.canonicalize() else {
+            return false;
+        };
+        let Ok(relative) = real.strip_prefix(root) else {
+            return false;
+        };
+        relative.components().count() == self.depth()
+            && (!matches!(self.layout, Layout::Pi)
+                || relative
+                    .parent()
+                    .and_then(Path::to_str)
+                    .is_some_and(|folder| {
+                        folder.len() > 4 && folder.starts_with("--") && folder.ends_with("--")
+                    }))
+    }
+}
+
+/// Hook paths must resolve to session files inside the configured roots, not through a link out.
+pub fn is_session_file(path: &Path) -> bool {
+    roots().is_ok_and(|roots| is_session_file_in(&roots, path))
+}
+
+fn is_session_file_in(roots: &[Root], path: &Path) -> bool {
     let Ok(real) = path.canonicalize() else {
         return false;
     };
-    let named = real
-        .file_name()
-        .and_then(|name| name.to_str())
-        .and_then(|name| name.strip_suffix(".jsonl"))
-        .and_then(|stem| stem.split_once('_'))
-        .is_some_and(|(stamp, id)| !stamp.is_empty() && valid_id(id));
-    if !named || !real.is_file() {
-        return false;
-    }
-    let under = |root: Option<&Path>, depth: usize| {
-        root.and_then(|root| root.canonicalize().ok())
-            .and_then(|root| real.strip_prefix(&root).ok().map(Path::to_path_buf))
-            .is_some_and(|relative| {
-                let parts: Vec<_> = relative.components().collect();
-                parts.len() == depth
-                    && (depth == 1
-                        || parts[0].as_os_str().to_str().is_some_and(|folder| {
-                            folder.len() > 4 && folder.starts_with("--") && folder.ends_with("--")
-                        }))
-            })
-    };
-    (under(sessions, 2) || under(moved, 1)) && header_of(&real).is_some()
+    named_id(&real).is_some()
+        && real.is_file()
+        && roots.iter().any(|root| root.contains(&real))
+        && header_of(&real).is_some()
 }
 
-/// Every session in Pi's sessions folder and in the folder `PI_CODING_AGENT_SESSION_DIR` names, or
-/// an error when any of them could not be read. Listing skips what it cannot read; a folder's
-/// earlier history must not, since a session left out of it would count as new once it reads
-/// again.
+/// Project history must fail closed: an omitted session would count as new when readable again.
 pub fn every_session_in_full() -> Result<Vec<SessionRef>> {
-    list_in_full(&sessions_dir()?, moved_sessions_dir().as_deref())
+    list_in(&roots()?, true, None)
 }
 
-/// [`every_session_in_full`] for `sessions` and `moved`. Only a file named as Pi names a session
-/// counts, and one that doesn't then read as a session is an error, not a skip.
-fn list_in_full(sessions: &Path, moved: Option<&Path>) -> Result<Vec<SessionRef>> {
+/// Restrict discovery to direct project files. OMP stores artifacts and child logs deeper down.
+fn list_in(roots: &[Root], strict: bool, id: Option<&str>) -> Result<Vec<SessionRef>> {
     let mut found = vec![];
-    for (root, depth) in [(Some(sessions), 2), (moved, 1)] {
-        let Some(root) = root else {
-            continue;
-        };
-        // Only a folder that is known not to be there holds nothing; one that can't be looked at
-        // may hold sessions.
-        if !root
-            .try_exists()
-            .with_context(|| format!("cannot look for Pi's sessions in {}", root.display()))?
+    let mut seen = BTreeSet::new();
+    for root in roots {
+        if strict
+            && !root
+                .dir
+                .try_exists()
+                .with_context(|| format!("cannot look for Pi sessions in {}", root.dir.display()))?
         {
             continue;
         }
-        for entry in walkdir::WalkDir::new(root)
-            .min_depth(depth)
-            .max_depth(depth)
+        for entry in walkdir::WalkDir::new(&root.dir)
+            .min_depth(root.depth())
+            .max_depth(root.depth())
         {
-            let entry = entry
-                .with_context(|| format!("cannot read Pi's sessions in {}", root.display()))?;
-            let named = entry
-                .file_name()
-                .to_str()
-                .and_then(|name| name.strip_suffix(".jsonl"))
-                .and_then(|stem| stem.split_once('_'))
-                .is_some_and(|(stamp, id)| !stamp.is_empty() && valid_id(id));
-            if !named {
+            let entry = match entry {
+                Err(_) if !strict => continue,
+                other => other.with_context(|| {
+                    format!("cannot read Pi sessions in {}", root.dir.display())
+                })?,
+            };
+            let path = entry.path();
+            let Some(named) = named_id(path) else {
+                continue;
+            };
+            if id.is_some_and(|wanted| wanted != named) {
                 continue;
             }
-            let session = is_session_file_in(Some(sessions), moved, entry.path())
-                .then(|| session_of(entry.path()))
-                .transpose()?
-                .flatten()
-                .with_context(|| {
-                    format!("cannot read the Pi session {}", entry.path().display())
-                })?;
-            found.push(session);
+            let session = if entry.file_type().is_file()
+                && let Ok(real) = path.canonicalize()
+                && roots.iter().any(|configured| configured.contains(&real))
+            {
+                // A flat override can also be a project folder. Distinct files may share an id.
+                if !seen.insert(real) {
+                    continue;
+                }
+                session_of(path)?
+            } else {
+                None
+            };
+            match session {
+                Some(session) if id.is_none_or(|wanted| session.id == wanted) => {
+                    found.push(session)
+                }
+                None if strict => anyhow::bail!("cannot read the Pi session {}", path.display()),
+                _ => {}
+            }
         }
     }
     Ok(found)
 }
 
-/// The session header `path` opens with, read from its first line alone.
+/// Import must distinguish an ambiguous full id from a miss before trying a prefix.
+pub(crate) fn exact_matches(id: &str) -> Result<Vec<SessionRef>> {
+    if !valid_id(id) {
+        return Ok(vec![]);
+    }
+    list_in(&roots()?, false, Some(id))
+}
+
+/// OMP can prefix the header with title metadata. Never search conversation content for an identity.
 fn header_of(path: &Path) -> Option<Value> {
     use std::io::{BufRead as _, Read as _};
     let file = std::fs::File::open(path).ok()?;
-    let mut line = String::new();
-    std::io::BufReader::new(file)
-        .take(64 * 1024)
-        .read_line(&mut line)
-        .ok()?;
-    serde_json::from_str::<Value>(&line)
-        .ok()
-        .filter(|value| value["type"] == "session" && value["version"] == VERSION)
+    let prefix = std::io::BufReader::new(file).take(64 * 1024);
+    for line in prefix.lines().take(4) {
+        let value: Value = serde_json::from_str(&line.ok()?).ok()?;
+        match value["type"].as_str()? {
+            "title" => continue,
+            "session" if value["version"] == VERSION => return Some(value),
+            _ => return None,
+        }
+    }
+    None
 }
 
 /// The session directory Pi uses for `cwd`: `sessions/--<slug>--`, where every `/`, `\` and `:`
@@ -266,20 +337,17 @@ impl Adapter for Pi {
     }
 
     fn all_sessions(&self) -> Result<Vec<SessionRef>> {
-        list_in(&sessions_dir()?, moved_sessions_dir().as_deref())
+        list_in(&roots()?, false, None)
     }
 
     fn resolve(&self, id: &str, cwd: Option<&Path>) -> Option<PathBuf> {
-        if !valid_id(id) {
-            return None;
-        }
-        if let Some(cwd) = cwd
-            && let Ok(dir) = project_dir(cwd)
-            && let Some(path) = file_in(&dir, id)
+        let mut matches = exact_matches(id).ok()?;
+        if matches.len() > 1
+            && let Some(cwd) = cwd
         {
-            return Some(path);
+            matches.retain(|session| session.cwd.as_deref().map(Path::new) == Some(cwd));
         }
-        file_in(&sessions_dir().ok()?, id).or_else(|| file_in(&moved_sessions_dir()?, id))
+        (matches.len() == 1).then(|| matches.remove(0).path)
     }
 
     fn parse(&self, raw: &str) -> Result<Session> {
@@ -522,6 +590,8 @@ impl Adapter for Pi {
         let raw = crate::domain::install::repair_protocol_ids(raw)?;
         let parsed = parse(&raw)?;
         let mut rows = records(&raw)?;
+        // Pi needs the session header first, without OMP's mutable title slot.
+        rows.retain(|value| value["type"] != "title");
         if rows.first().is_none_or(|value| value["type"] != "session") {
             rows.insert(
                 0,
@@ -609,27 +679,6 @@ fn install_at(sessions: &Path, raw: &str, id: &str, cwd: &Path) -> Result<Instal
     })
 }
 
-/// The Pi sessions in the project folders of `sessions`, and directly in `moved`.
-fn list_in(sessions: &Path, moved: Option<&Path>) -> Result<Vec<SessionRef>> {
-    let mut found = vec![];
-    for (root, depth) in [(Some(sessions), 2), (moved, 1)] {
-        let Some(root) = root.filter(|root| root.is_dir()) else {
-            continue;
-        };
-        let entries = walkdir::WalkDir::new(root)
-            .min_depth(depth)
-            .max_depth(depth);
-        for entry in entries.into_iter().filter_map(|entry| entry.ok()) {
-            if is_session_file_in(Some(sessions), moved, entry.path())
-                && let Some(session) = session_of(entry.path())?
-            {
-                found.push(session);
-            }
-        }
-    }
-    Ok(found)
-}
-
 /// The shell command that starts Pi in `cwd`, resuming `id` when there is one. A prompt is a
 /// positional argument after `--`, which is what stops Pi reading a leading `-` as its own flag;
 /// an extra system prompt is a file, since Pi reads `--append-system-prompt` as a path when the
@@ -649,39 +698,6 @@ fn launch(id: Option<&str>, cwd: &Path, prompt: Option<&str>, system: Option<&st
         command.push_str(&format!(" -- {}", super::shell_arg(prompt)));
     }
     command
-}
-
-/// `path` when it is a session file whose name ends in `_<id>` and whose header names `id`. Pi
-/// allows `.` in an id and a filename may carry a timestamp, so the id is not the file's stem and
-/// the header decides.
-fn file_in(dir: &Path, id: &str) -> Option<PathBuf> {
-    let suffix = format!("_{id}.jsonl");
-    let mut found = None;
-    for entry in walkdir::WalkDir::new(dir)
-        .into_iter()
-        .filter_map(|entry| entry.ok())
-    {
-        let path = entry.path();
-        if path
-            .file_name()
-            .and_then(|name| name.to_str())
-            .is_some_and(|name| name.ends_with(&suffix))
-            && header_names(path, id)
-        {
-            if found.is_some() {
-                return None;
-            }
-            found = Some(path.to_owned());
-        }
-    }
-    found
-}
-
-/// Whether `path` opens with a session header naming `id`. A file that cannot be read, or whose
-/// first line is not that header, names nothing: a copy or an import can carry another id than its
-/// filename, and the header is what Pi itself trusts.
-fn header_names(path: &Path, id: &str) -> bool {
-    header_of(path).is_some_and(|header| header["id"].as_str() == Some(id))
 }
 
 /// The session `path` holds, when it is a Pi session file whose header names a directory. A file
@@ -1046,7 +1062,18 @@ mod tests {
             )),
             "{command}"
         );
-        let listed = list_in(&sessions, None).unwrap();
+        let pi = |dir| Root {
+            dir,
+            layout: Layout::Pi,
+        };
+        let roots = [
+            pi(sessions.clone()),
+            Root {
+                dir: moved.clone(),
+                layout: Layout::Flat,
+            },
+        ];
+        let listed = list_in(&roots, false, None).unwrap();
         assert_eq!(listed.len(), 1);
         assert_eq!(listed[0].id, id);
         assert_eq!(
@@ -1055,13 +1082,17 @@ mod tests {
         );
         // A complete reading reads the same sessions, finds none where Pi's folder isn't, and
         // fails where it can't tell whether the folder is there.
-        assert_eq!(list_in_full(&sessions, None).unwrap().len(), 1);
-        assert!(list_in_full(&root.join("absent"), None).unwrap().is_empty());
+        assert_eq!(list_in(&roots, true, None).unwrap().len(), 1);
+        assert!(
+            list_in(&[pi(root.join("absent"))], true, None)
+                .unwrap()
+                .is_empty()
+        );
         #[cfg(unix)]
         {
             let file = root.join("file");
             std::fs::write(&file, "").unwrap();
-            assert!(list_in_full(&file.join("sessions"), None).is_err());
+            assert!(list_in(&[pi(file.join("sessions"))], true, None).is_err());
         }
         let texts: Vec<_> = Pi
             .parse(&std::fs::read_to_string(&installed.path).unwrap())
@@ -1073,7 +1104,7 @@ mod tests {
             .collect();
         assert_eq!(texts, ["Rename the flag", "Renamed."]);
 
-        let is = |path: &Path| is_session_file_in(Some(&sessions), Some(&moved), path);
+        let is = |path: &Path| is_session_file_in(&roots, path);
         assert!(is(&installed.path));
         let flat = moved.join(format!("2026-01-01T00-00-00-000Z_{id}.jsonl"));
         std::fs::copy(&installed.path, &flat).unwrap();

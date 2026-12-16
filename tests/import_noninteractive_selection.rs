@@ -347,6 +347,143 @@ fn all_noninteractive_candidates_are_actionable_without_adoption() {
     }
 }
 
+fn write_pi(dir: &std::path::Path, id: &str, cwd: &std::path::Path, prefix: &str) {
+    fs::create_dir_all(dir).unwrap();
+    let header = serde_json::json!({"type":"session","version":3,"id":id,"cwd":cwd});
+    fs::write(
+        dir.join(format!("2026-12-15T06-50-32-855Z_{id}.jsonl")),
+        format!("{prefix}{header}\n"),
+    )
+    .unwrap();
+}
+
+#[test]
+fn pi_ambiguous_full_id_never_links_a_longer_prefix_match() {
+    let lab = Lab::new(0);
+    let pi = lab.home.join(".pi/agent/sessions/--work--");
+    let omp = lab.home.join(".omp/agent/sessions/plain-slug");
+    write_pi(&pi, "shared", &lab.work, "");
+    write_pi(&omp, "shared", &lab.work, "");
+    write_pi(&omp, "shared-long", &lab.work, "");
+    let before = lab.state();
+    for runtime in ["pi", "omp"] {
+        let result = lab
+            .command()
+            .args(["import", "shared", "--from", runtime, "--link-only"])
+            .output()
+            .unwrap();
+        assert_eq!(result.status.code(), Some(8), "{result:?}");
+        let text = String::from_utf8(result.stderr).unwrap();
+        assert!(text.contains("matches 2 sessions"), "{text}");
+        assert!(text.contains("PI_CODING_AGENT_DIR"), "{text}");
+        assert_eq!(lab.state(), before);
+    }
+}
+
+#[test]
+fn pi_overlapping_roots_list_and_resolve_a_file_once() {
+    let lab = Lab::new(0);
+    let pi = lab.home.join(".pi/agent/sessions/--work--");
+    write_pi(&pi, "unique", &lab.work, "");
+    let listed = lab
+        .command()
+        .env("PI_CODING_AGENT_SESSION_DIR", &pi)
+        .args(["import", "--from", "pi", "--into", "me/qa@work"])
+        .output()
+        .unwrap();
+    let text = String::from_utf8(listed.stderr).unwrap();
+    assert_eq!(text.matches("unique").count(), 1, "{text}");
+    let result = lab
+        .command()
+        .env("PI_CODING_AGENT_SESSION_DIR", &pi)
+        .args(["import", "unique", "--from", "pi", "--link-only"])
+        .output()
+        .unwrap();
+    assert!(result.status.success(), "{result:?}");
+    assert!(lab.store.join("store/pi/unique.json").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn pi_lineage_sees_one_source_when_omp_aliases_the_agent_directory() {
+    let lab = Lab::new(0);
+    let pi = lab.home.join(".pi/agent");
+    write_pi(&pi.join("sessions/--work--"), "unique", &lab.work, "");
+    fs::create_dir_all(lab.home.join(".omp")).unwrap();
+    std::os::unix::fs::symlink(&pi, lab.home.join(".omp/agent")).unwrap();
+
+    let before = lab.state();
+    let args = ["import", "unique", "--from", "pi", "--into", "me/qa@work"];
+    let preview = lab
+        .command()
+        .args(args)
+        .arg("--propose-lineage")
+        .output()
+        .unwrap();
+    assert!(preview.status.success(), "{preview:?}");
+    let choice = lab.command().args(args).output().unwrap();
+    assert_eq!(choice.status.code(), Some(8), "{choice:?}");
+    assert!(
+        String::from_utf8_lossy(&choice.stderr).contains("--independent"),
+        "{choice:?}"
+    );
+    assert_eq!(lab.state(), before);
+}
+
+#[test]
+fn pi_and_omp_share_links_and_list_only_the_headers_project() {
+    let lab = Lab::new(0);
+    let omp = lab.home.join(".omp/agent");
+    let project = omp.join("sessions/plain-slug");
+    let pi = lab.home.join(".pi/agent/sessions/--work--");
+    let title = "{\"type\":\"title\",\"v\":1,\"title\":\"Sample\"}\n";
+    write_pi(&pi, "pi-here", &lab.work, "");
+    write_pi(&project, "omp-here", &lab.work, title);
+    write_pi(&project, "omp-elsewhere", &lab.home, title);
+    write_pi(
+        &project,
+        "late-header",
+        &lab.work,
+        "{\"type\":\"message\"}\n",
+    );
+    let listed = lab
+        .command()
+        .args(["import", "--from", "pi", "--into", "me/qa@work"])
+        .output()
+        .unwrap();
+    assert_eq!(listed.status.code(), Some(8), "{listed:?}");
+    let text = String::from_utf8(listed.stderr).unwrap();
+    for id in ["pi-here", "omp-here"] {
+        assert_eq!(text.matches(id).count(), 1, "{text}");
+    }
+    assert!(
+        !text.contains("omp-elsewhere") && !text.contains("late-header"),
+        "{text}"
+    );
+
+    for (runtime, id) in [
+        ("pi", "pi-here"),
+        ("omp", "omp-here"),
+        ("pi", "omp-elsewhere"),
+    ] {
+        let mut cmd = lab.command();
+        if id == "omp-elsewhere" {
+            cmd.env("PI_CODING_AGENT_DIR", &omp);
+        }
+        let result = cmd
+            .args(["import", id, "--from", runtime, "--link-only"])
+            .output()
+            .unwrap();
+        assert!(result.status.success(), "{result:?}");
+        assert!(
+            lab.store
+                .join("store/pi")
+                .join(format!("{id}.json"))
+                .exists()
+        );
+    }
+}
+
 #[test]
 fn workbuddy_candidates_defer_content_until_selected_identity_validation() {
     let mut lab = Lab::new(0);

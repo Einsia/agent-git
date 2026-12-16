@@ -92,7 +92,7 @@ pub struct Args {
     #[arg(short = 'n', long = "name", value_name = "agent")]
     pub name: Option<String>,
 
-    /// Which runtime to look in (default: all of them)
+    /// Which runtime to look in (default: all). Pi and OMP (oh-my-pi) support either --from pi or --from omp.
     #[arg(long, value_name = "runtime")]
     pub from: Option<String>,
 
@@ -1942,7 +1942,7 @@ fn session_cwd(lk: &Link) -> String {
     session_folder(lk.cwd.as_deref(), &lk.source, &lk.session_id)
 }
 
-/// Find a session by id, prefix or Codex deep link. **Does not open the transcript file.**
+/// Find a session by id, prefix or Codex deep link. Pi and OMP use the session header as their index.
 fn by_selector(selector: &str, from: Option<&str>) -> crate::Result<Pick> {
     let (selector, from) = match crate::adapter::codex::thread_link_id(selector) {
         Some(id) => {
@@ -1967,7 +1967,25 @@ fn by_selector(selector: &str, from: Option<&str>) -> crate::Result<Pick> {
         let ad = adapter::get(rt)?;
         // Resolve by full id first (Codex queries the `threads` table, Claude Code globs one
         // directory level; neither opens a transcript).
-        if let Some(path) = ad.resolve(selector, None) {
+        if ad.id() == "pi" {
+            let mut matches = adapter::pi::exact_matches(selector)?;
+            if matches.len() > 1 {
+                ui::error(&format!(
+                    "`{selector}` matches {} sessions with the same Pi or OMP id.",
+                    matches.len()
+                ));
+                ui::hint("set PI_CODING_AGENT_DIR to select a single agent directory");
+                return Ok(Pick::Explained(ExitCode::Interactive));
+            }
+            if let Some(session) = matches.pop() {
+                found.push(Found {
+                    runtime: ad.id(),
+                    session_id: session.id,
+                    cwd: session.cwd,
+                });
+                continue;
+            }
+        } else if let Some(path) = ad.resolve(selector, None) {
             let cwd = cwd_of(ad.id(), selector, &path);
             found.push(Found {
                 runtime: ad.id(),
@@ -2011,6 +2029,11 @@ fn by_selector(selector: &str, from: Option<&str>) -> crate::Result<Pick> {
                 return Ok(Pick::Explained(ExitCode::Ref));
             }
             ui::error(&format!("no session named `{selector}`."));
+            if runtimes == ["pi"] {
+                ui::hint(
+                    "Pi and OMP (oh-my-pi) share a v3 JSONL reader. Check ~/.pi/agent/sessions or ~/.omp/agent/sessions; PI_CODING_AGENT_DIR selects a single agent directory.",
+                );
+            }
             for reason in &unreadable {
                 ui::hint(reason);
             }
