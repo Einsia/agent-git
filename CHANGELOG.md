@@ -8,6 +8,16 @@ its [GitHub Release](https://github.com/Einsia/agent-git/releases), and the
 
 ## [Unreleased]
 
+## [0.2.88] - 2026-12-17
+
+### Fixed
+
+- `agit setup` no longer points hooks, MCP registrations or the Claude Code
+  plugin at a temporary copy of `agit` that can disappear when you clear a
+  cache such as the npx cache. If setup cannot find a persistent installation,
+  it leaves existing settings unchanged, exits with an error and prompts you
+  to run `npx -y create-agit@latest` before retrying.
+
 ## [0.2.87] - 2026-12-16
 
 ### Fixed
