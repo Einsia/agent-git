@@ -186,7 +186,7 @@ pub(crate) fn enable(
     let codex = crate::adapter::get("codex").is_ok_and(|adapter| adapter.available())
         && crate::commands::setup::codex_hooks_enabled();
     let pi = crate::adapter::get("pi").is_ok_and(|adapter| adapter.available());
-    let antigravity = antigravity_runtimes().any(crate::commands::setup::runtime_hooks_installed);
+    let antigravity = crate::commands::setup::antigravity_capture_runtime().is_some();
     if !claude && !codex && !pi && !antigravity {
         return Err(Refusal::new(
             "no agent on this computer can upload its sessions by itself",
@@ -731,17 +731,6 @@ impl RuntimeState {
     }
 }
 
-fn antigravity_runtimes() -> impl Iterator<Item = &'static str> {
-    let cli = crate::adapter::get("agy").is_ok_and(|a| a.available());
-    let ide = crate::adapter::antigravity_ide::any_root_exists();
-    [
-        cli.then_some("antigravity-cli"),
-        ide.then_some("antigravity-ide"),
-    ]
-    .into_iter()
-    .flatten()
-}
-
 /// What each agent here does with the folder's conversations. Codex is asked whether it runs
 /// AgentGit's hooks in `root`: a folder can be on while Codex holds the hooks for review, and then
 /// nothing from Codex saves, so its line says so rather than that every turn saves. Pi saves by
@@ -777,7 +766,7 @@ fn runtimes(root: &Path) -> Vec<(&'static str, RuntimeState)> {
             },
         ));
     }
-    for id in antigravity_runtimes() {
+    for id in crate::commands::setup::antigravity_runtimes() {
         let installed = crate::commands::setup::runtime_hooks_installed(id);
         runtimes.push((
             id,

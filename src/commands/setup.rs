@@ -1199,6 +1199,23 @@ pub(super) fn codex_hooks_enabled_within(
     )
 }
 
+pub(crate) fn antigravity_runtimes() -> impl Iterator<Item = &'static str> {
+    let cli = crate::adapter::get("agy").is_ok_and(|a| a.available());
+    let ide = crate::adapter::antigravity_ide::any_root_exists();
+    [
+        cli.then_some("antigravity-cli"),
+        ide.then_some("antigravity-ide"),
+    ]
+    .into_iter()
+    .flatten()
+}
+
+/// Both surfaces share a hook group. Only refresh it once, and never opt in a
+/// machine just because an Antigravity installation is visible.
+pub(crate) fn antigravity_capture_runtime() -> Option<&'static str> {
+    antigravity_runtimes().find(|id| runtime_hooks_installed(id))
+}
+
 /// The runtimes whose hooks can capture project sessions automatically. Codex counts only when
 /// it reports an enabled hooks feature; a Codex that cannot does not take Claude Code capture
 /// down with it, and its sessions remain available to manual project sync. OpenCode counts when
@@ -1224,8 +1241,9 @@ pub(crate) fn project_hook_runtimes() -> crate::Result<Vec<&'static str>> {
     if crate::adapter::get("pi")?.available() {
         runtimes.push("pi");
     }
+    runtimes.extend(antigravity_capture_runtime());
     if runtimes.is_empty() {
-        let text = "no agent here can save its conversations by itself: install Claude Code, OpenCode or Pi, or turn on Codex's hooks feature; `agit project sync` uploads by hand meanwhile";
+        let text = "no agent here can save its conversations by itself: install Claude Code, OpenCode or Pi, enable Codex hooks, or set up Antigravity hooks; `agit project sync` uploads by hand meanwhile";
         super::fix::refuse("no_capture_runtime", text, serde_json::json!({}));
         anyhow::bail!("{text}");
     }
