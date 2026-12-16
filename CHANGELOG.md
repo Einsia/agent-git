@@ -8,6 +8,38 @@ its [GitHub Release](https://github.com/Einsia/agent-git/releases), and the
 
 ## [Unreleased]
 
+## [0.2.86] - 2026-12-16
+
+### Added
+
+- You can now save Antigravity CLI (`agy`) conversations from the current
+  folder with `agit save <id>`. Running `agit setup --runtime agy` registers
+  the agit MCP server in the configuration shared with Antigravity IDE.
+- With agy hooks installed, `agit resume owner/repo@branch --as agy` can
+  start a new conversation from an unclaimed branch saved by another runtime,
+  including an IDE import. It carries over the conversation text, not native
+  tool state.
+
+### Changed
+
+- Preparing complete sessions for upload is faster because agit batches
+  privacy checks by snapshot.
+
+### Fixed
+
+- `agit on` can now connect a folder to a repository when the only hooks
+  installed are for Antigravity CLI or Antigravity IDE.
+- `agit import` once again reads local Trae and Trae CN sessions on macOS
+  with a configured profile key (`--from trae` or `--from trae-cn`). You can
+  also import offline Doubao Work bundles again with `--from doubao-work
+  --bundle <directory> --into owner/repo@branch --independent`.
+- Trae session restoration no longer tries to open directories as files on
+  Windows, avoiding an "Access denied" error. Import tests now use absolute
+  paths valid on the host platform.
+- The remote control policy test checks the filesystem's path and symlink
+  limits before building its long-path fixture. It skips the test with a
+  reason if the fixture cannot fit. Runtime behavior is unchanged.
+
 ## [0.2.85] - 2026-12-14
 
 ### Fixed
