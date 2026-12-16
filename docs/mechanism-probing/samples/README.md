@@ -62,3 +62,39 @@ report `SQLITE_CANTOPEN(14)` — and open normally once copied).
 Running `kiro-cli chat --list-sessions` / `--list-models` on the remote host produced
 `~/.kiro/logs/20260731T163218598/{kiro,mcp,powers}.log`. That is the CLI's own log directory, not
 session data; nothing else was written on the remote host.
+
+## Doubao Work source acceptance
+
+This is a later, separate macOS investigation of Doubao 2.39.20. The initial survey's
+read-only scope above does not describe its explicitly authorized normal application
+restarts. History retrieval used existing account authorization without sending model
+messages or writing conversation history; temporary debugging access was closed.
+
+- [Doubao Work storage and source integration plan](../doubao-work-format.md) records
+  real paging/body readback, local trajectory/resource evidence, and pending limits.
+- [Doubao Work source MVP](../doubao-work-mvp.md) specifies file-based import, explicit
+  desktop capture, coverage and failure contracts.
+- [Doubao Work offline source](../doubao-work-offline.md) documents the implemented CLI
+  and [synthetic bundle](doubao/offline-v1/manifest.json).
+- [doubao/acceptance-scenario.json](doubao/acceptance-scenario.json) contains invented
+  semantic inputs and acceptance assertions, not native API payloads or real chats.
+
+Native history import and running-environment restoration are not verified. No raw
+transcripts, native IDs, account data, signed resource URLs, databases or runtime
+archives are included in these repository artifacts.
+
+## Trae restore acceptance
+
+This section describes a later, separate macOS experiment; the read-only scope of the
+initial survey above does not apply to it. The user explicitly authorized installation
+of synthetic sessions and manually verified new native replies in both products.
+
+- [Trae storage and integration plan](../trae-format.md) distinguishes observed storage,
+  user-verified continuation, and implementation work still required.
+- [trae/acceptance-scenario.json](trae/acceptance-scenario.json) contains wholly synthetic
+  semantic inputs and expected outcomes for CN 3.4.32 and international 3.6.24. It is not
+  a native import file or a complete database fixture.
+
+Real session exports, databases, cipher profiles, account settings and private IDs are
+not included. Offline installation plus manual continuation is verified for these
+samples; automatic selected-session launch, tools, attachments and live import are not.

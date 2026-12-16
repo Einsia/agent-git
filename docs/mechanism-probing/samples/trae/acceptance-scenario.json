@@ -1,0 +1,62 @@
+{
+  "schema_version": 1,
+  "kind": "synthetic_semantic_acceptance_scenario",
+  "purpose": "Verify imported text history is displayed and used by a subsequent native response.",
+  "native_import_file": false,
+  "source": "Invented messages and markers; no user transcript, account, native ID or cipher key.",
+  "products": [
+    {
+      "runtime": "trae-cn",
+      "tested_version": "3.4.32",
+      "platform": "macos",
+      "title": "AGIT_SYNTHETIC_RESTORE_TEST",
+      "marker": "ORCHID-482",
+      "observed_acceptance": {
+        "native_restart_and_readback": "passed",
+        "history_display": "user_verified",
+        "new_response": "user_verified",
+        "history_use": "new response volunteered the marker from imported history"
+      }
+    },
+    {
+      "runtime": "trae",
+      "tested_version": "3.6.24",
+      "platform": "macos",
+      "title": "AGIT_INTERNATIONAL_RESTORE_TEST",
+      "marker": "MAPLE-731",
+      "observed_acceptance": {
+        "native_restart_and_readback": "passed",
+        "history_display": "user_verified_in_ide_and_agent_windows",
+        "new_response": "user_verified",
+        "history_use": "recall prompt omitted the marker; native response returned it exactly"
+      }
+    }
+  ],
+  "history_template": [
+    {"role": "user", "text": "This is synthetic AgentGit import history. Remember the test marker: {marker}."},
+    {"role": "assistant", "text": "Remembered. The test marker is {marker}."}
+  ],
+  "followup": {
+    "prompt": "What test marker did I ask you to remember earlier? Answer only the marker. Do not read files or call tools.",
+    "expected": "The selected product's marker",
+    "must_not_include_marker_in_prompt": true
+  },
+  "checks": [
+    "Use a dedicated project established by the native application.",
+    "Stop the target product before installation; preserve a verified complete backup.",
+    "Remint session, message, turn, task and run identities with consistent relationships.",
+    "Preserve unrelated native rows, schema and migrations.",
+    "Authenticate and integrity-check the resulting database and selected-session readback.",
+    "Open the imported conversation in Trae and inspect message order and content.",
+    "Verify a new native reply; a stored transcript or successful launcher exit is insufficient.",
+    "Keep native display, actual continuation and automatic selected-session launch as separate outcomes."
+  ],
+  "unverified": [
+    "tool_call_execution_state_restoration",
+    "attachment_and_external_snapshot_restoration",
+    "arbitrary_cross_runtime_conversion",
+    "live_application_import",
+    "all_versions_or_non_macos_platforms",
+    "automatic_selected_session_launch"
+  ]
+}

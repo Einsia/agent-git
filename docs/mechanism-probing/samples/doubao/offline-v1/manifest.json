@@ -1,0 +1,44 @@
+{
+  "format": "agentgit-doubao-work-v1",
+  "value_codec": "json",
+  "application_version": "synthetic-1",
+  "observed_at": "2026-01-01T00:00:00Z",
+  "scope": {
+    "product": "doubao-work",
+    "source_instance": "synthetic-desktop",
+    "account_scope": "synthetic-account",
+    "conversation_id": "synthetic-conversation"
+  },
+  "coverage": {
+    "main_pagination": "complete",
+    "lazy_bodies": "complete",
+    "trajectory": "included",
+    "resources": "included",
+    "threads": "not_captured",
+    "uploaded_attachments": "not_captured",
+    "environment": "not_captured"
+  },
+  "files": [
+    {
+      "path": "history.json",
+      "kind": "history",
+      "bytes": 1448,
+      "sha256": "158690290561a10f073cb05d246b7c71059986f8586eb1b153a4c506bccd5865"
+    },
+    {
+      "path": "trajectory.json",
+      "kind": "trajectory",
+      "bytes": 683,
+      "sha256": "961746c626a86531167f1845251acc98ba2991c6aefb32e7be17d7afed05821b"
+    },
+    {
+      "path": "artifact.txt",
+      "kind": "resource",
+      "bytes": 19,
+      "sha256": "781582be89bb98925161b2e8881683aebe730b614b576c983f1a00e0f0eec33a",
+      "owner_message_id": "a",
+      "reference": "synthetic:artifact",
+      "media_type": "text/plain"
+    }
+  ]
+}

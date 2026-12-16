@@ -122,6 +122,14 @@ const version = process.env.AGIT_NPM_SMOKE_VERSION || readFileSync(join(root, 'C
   const r = spawnSync('node', [mainShim, 'definitely-not-a-command'], { encoding: 'utf8', env })
   check('shim forwards a failing exit code', r.status === 2 || r.status === 1, `exit ${r.status}`)
 }
+// Keep this list independent of the adapter registry. In an empty home a supported
+// source reaches session lookup (Ref), while an unknown runtime fails as Usage.
+for (const source of ['trae', 'trae-cn', 'doubao-work']) {
+  const r = spawnSync('node', [mainShim, 'import', '0123456789abcdef01234567', '--from', source, '--link-only'], {
+    encoding: 'utf8', env, cwd: home,
+  })
+  check(`packaged import recognizes ${source}`, r.status === 3, `exit ${r.status} ${r.stderr}`)
+}
 
 // 2. sandboxed install through the npx wrapper
 {
