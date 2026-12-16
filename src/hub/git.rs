@@ -1602,13 +1602,14 @@ pub(crate) fn clone_version(
         .fetch_scope
         .as_ref()
         .expect("selected version scope");
-    let fetch_config = format!("remote.origin.fetch={}", selection.refspec());
     let args = [
-        "-c",
-        &fetch_config,
         "clone",
         "--quiet",
-        "--no-tags",
+        if selection.is_tag() {
+            "--single-branch"
+        } else {
+            "--no-tags"
+        },
         "--branch",
         selection.clone_name(),
         url,
@@ -1618,6 +1619,15 @@ pub(crate) fn clone_version(
     let commit = if outcome.ok() {
         let repo = Repo::at(dest);
         let commit = selection.verify_version(&repo)?;
+        if selection.is_tag() {
+            repo.git(&[
+                "config",
+                "--local",
+                "remote.origin.fetch",
+                "+refs/heads/*:refs/remotes/origin/*",
+            ])?;
+            repo.git(&["config", "--local", "remote.origin.tagOpt", "--no-tags"])?;
+        }
         super::identity::pin(&repo, identity)?;
         Some(commit)
     } else {

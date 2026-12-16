@@ -17,6 +17,28 @@ pub(crate) struct Delivery {
 }
 
 impl Delivery {
+    pub(super) fn offline(
+        identity: RemoteIdentity,
+        account: AccountIdentity,
+        sources: &BTreeSet<String>,
+    ) -> Result<Self> {
+        let mut delivery = Self {
+            identity,
+            account: account.clone(),
+            sessions: BTreeMap::new(),
+            source_accounts: BTreeMap::new(),
+            registrations: BTreeMap::new(),
+        };
+        for (index, session) in sources.iter().enumerate() {
+            delivery
+                .sessions
+                .insert(session.clone(), format!("agit-{:040x}", index + 1));
+            delivery
+                .registrations
+                .insert(session.clone(), SessionPrivacy::new(Some(account.clone()))?);
+        }
+        Ok(delivery)
+    }
     pub fn prepare(
         source: &Repo,
         identity: &RemoteIdentity,
@@ -222,20 +244,30 @@ impl Delivery {
             branch,
             redactor,
         } = snapshot;
-        let limit = super::super::privacy_publication::MAX_INPUT_BYTES;
+        let started = super::local_prepare::stage();
+        let limit = super::super::storage::MAX_MATERIALIZED_BYTES;
         let (log, view) = if metadata.is_session_line() {
             super::super::storage::materialize_pair_local(source.root(), oid, limit, limit)?
         } else {
             (String::new(), String::new())
         };
-        let mut projection = PublicationSnapshot::capture(source, &log, &view, metadata)?.project(
+        super::local_prepare::record_stage("materialize", started);
+        let started = super::local_prepare::stage();
+        let target = self.metadata(metadata)?;
+        let snapshot = PublicationSnapshot::capture_delivery(source, &log, &view, metadata)?;
+        super::local_prepare::record_stage("capture_hydrate", started);
+        let started = super::local_prepare::stage();
+        let (mut files, report) = crate::domain::privacy_publication::delivery_worker::project(
+            snapshot,
             policy,
             aliases,
             Some(branch),
             redactor,
+            &target.session,
+            source.root(),
         )?;
-        let target = self.metadata(metadata)?;
-        let mut files = projection.prepare_git(&target.session)?;
+        super::local_prepare::record_stage("project_and_encode", started);
+        let started = super::local_prepare::stage();
         let mut public: Meta = serde_json::from_slice(&files[meta::FILE])?;
         public.committer_account = target.committer_account.clone();
         public.session_privacy = target.session_privacy;
@@ -292,10 +324,9 @@ impl Delivery {
         };
         let body =
             attributed_commit_body(&tree, parents, &original, target.committer_account.as_ref())?;
-        Ok((
-            write_object(destination, "commit", &body)?,
-            projection.report().clone(),
-        ))
+        let commit = write_object(destination, "commit", &body)?;
+        super::local_prepare::record_stage("write_git", started);
+        Ok((commit, report))
     }
 }
 

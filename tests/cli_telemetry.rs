@@ -1432,6 +1432,7 @@ fn cancelled_installer_onboarding_stays_unset_through_receipt_and_setup() {
         let result = fixture
             .command()
             .env("AGIT_INSTALLER_ONBOARDING_HANDLED", "1")
+            .env("PATH", lab_env::path_without_runtimes())
             .args(args)
             .output()
             .unwrap();

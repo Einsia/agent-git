@@ -35,6 +35,9 @@ mod accepted_tests;
 #[cfg(test)]
 mod commit_tests;
 mod delivery;
+pub(crate) mod local_prepare;
+pub use local_prepare::entry as local_preparation_entry;
+pub(crate) use local_prepare::reference as local_preparation_reference;
 mod frozen;
 pub(crate) mod hub_turns;
 pub(crate) mod modes;

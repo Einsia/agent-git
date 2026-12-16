@@ -189,6 +189,10 @@ impl Selection {
             .expect("validated fetch root")
     }
 
+    pub(super) fn is_tag(&self) -> bool {
+        self.required.starts_with("refs/tags/")
+    }
+
     fn local_root(&self) -> String {
         self.required.strip_prefix("refs/heads/").map_or_else(
             || self.required.clone(),
@@ -222,7 +226,7 @@ impl Selection {
             repo.git(&["cat-file", "-t", commit])? == "commit",
             "the requested version is not a commit"
         );
-        if self.required.starts_with("refs/tags/") {
+        if self.is_tag() {
             ensure!(tip == *commit, "the fetched version tag changed its target");
         }
         repo.git(&["merge-base", "--is-ancestor", commit, &tip])

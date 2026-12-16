@@ -418,6 +418,18 @@ impl PublicationHydrator {
     }
 
     pub fn jsonl(&mut self, text: &str) -> crate::Result<Zeroizing<String>> {
+        self.jsonl_with_limit(text, true)
+    }
+
+    pub(crate) fn jsonl_for_delivery(&mut self, text: &str) -> crate::Result<Zeroizing<String>> {
+        self.jsonl_with_limit(text, false)
+    }
+
+    fn jsonl_with_limit(
+        &mut self,
+        text: &str,
+        retain_private: bool,
+    ) -> crate::Result<Zeroizing<String>> {
         let mut output = Zeroizing::new(String::new());
         let operation = uuid::Uuid::new_v4().to_string();
         let mut cursor = 0;
@@ -445,7 +457,12 @@ impl PublicationHydrator {
                     &operation,
                     &text[cursor..end],
                     Mode::HydrateFrozenJsonl,
-                    crate::domain::privacy_envelope::MAX_PRIVATE_BYTES.saturating_sub(output.len()),
+                    (if retain_private {
+                        crate::domain::privacy_envelope::MAX_PRIVATE_BYTES
+                    } else {
+                        crate::domain::storage::MAX_MATERIALIZED_BYTES
+                    })
+                    .saturating_sub(output.len()),
                     &remaining,
                 )
                 .map_err(anyhow::Error::new)?;
@@ -459,13 +476,18 @@ impl PublicationHydrator {
                 self.request(&text[cursor..end], Mode::HydrateFrozenJsonl)?
             };
             validate(&text[cursor..end], &outcome, Mode::HydrateJsonl)?;
-            crate::domain::privacy_layer::PrivateLayer::check_session_size(
-                output
-                    .len()
-                    .checked_add(outcome.content.len())
-                    .context("publication hydration size overflow")?,
-                0,
-            )?;
+            let size = output
+                .len()
+                .checked_add(outcome.content.len())
+                .context("publication hydration size overflow")?;
+            if retain_private {
+                crate::domain::privacy_layer::PrivateLayer::check_session_size(size, 0)?;
+            } else {
+                ensure!(
+                    size <= crate::domain::storage::MAX_MATERIALIZED_BYTES,
+                    "publication hydration exceeds input budget"
+                );
+            }
             output.push_str(&outcome.content);
             cursor = end;
         }
@@ -498,6 +520,27 @@ impl Drop for PublicationHydrator {
         self.process.terminate();
         let _ = self.process.child.wait();
     }
+}
+
+pub(crate) fn project_delivery(repo: &Path, text: &str) -> crate::Result<()> {
+    let mut process = Process::start()?;
+    let result = process.request(
+        Some(repo),
+        "",
+        text,
+        Mode::ProjectDelivery,
+        Duration::from_secs(600),
+    );
+    process.terminate();
+    let _ = process.child.wait();
+    let outcome = result
+        .map_err(anyhow::Error::new)
+        .context("delivery projection worker failed")?;
+    ensure!(
+        outcome.status == Status::Complete && outcome.content == "true",
+        "delivery projection worker did not finish"
+    );
+    Ok(())
 }
 
 /// Whether `outcome` passed protection in full, so that its content may be committed or

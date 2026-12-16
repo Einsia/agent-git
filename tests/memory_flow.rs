@@ -340,6 +340,9 @@ fn agit_new_names_the_commit_its_memory_comes_from_and_how_many_files() {
             .env("AGIT_HOME", &home)
             .env("CLAUDE_CONFIG_DIR", &claude)
             .env_remove("AGIT_SESSION")
+            .env_remove("CODEX_THREAD_ID")
+            .env_remove("CODEX_SESSION_ID")
+            .env_remove("AGIT_RUNTIME_SESSION")
             .output()
             .unwrap())
     };

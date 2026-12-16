@@ -44,6 +44,17 @@ fn main() {
     if let Some(code) = agit::domain::privacy::worker::entry(&raw_args) {
         exit(code);
     }
+    if raw_args
+        .get(1)
+        .is_some_and(|arg| arg == "__prepare-session-local-v1" || arg == "__record-pi-local-v1")
+    {
+        if agit::infra::git_runtime::initialize().is_err() {
+            exit(4);
+        }
+        if let Some(code) = agit::domain::privacy_git::local_preparation_entry(&raw_args) {
+            exit(code);
+        }
+    }
     if let Some(code) = agit::domain::privacy_git::compaction_entry(&raw_args) {
         exit(code);
     }

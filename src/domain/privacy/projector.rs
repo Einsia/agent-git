@@ -40,6 +40,7 @@ pub enum Mode {
     HydrateEnvelopes,
     Manage,
     ProjectPublication,
+    ProjectDelivery,
     FreezeHydration,
     HydrateFrozenJsonl,
     HydrationValues,

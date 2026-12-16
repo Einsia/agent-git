@@ -245,7 +245,20 @@ mod tests {
             .unwrap()
     }
 
-    #[cfg(unix)]
+    #[cfg(target_os = "linux")]
+    fn running(pid: u32) -> bool {
+        // A container's init may leave an exited helper in the process table.
+        if let Ok(status) = std::fs::read(format!("/proc/{pid}/status"))
+            && status
+                .split(|byte| *byte == b'\n')
+                .any(|line| line.starts_with(b"State:\tZ"))
+        {
+            return false;
+        }
+        unsafe { libc::kill(pid as libc::pid_t, 0) == 0 }
+    }
+
+    #[cfg(all(unix, not(target_os = "linux")))]
     fn running(pid: u32) -> bool {
         // A process ended with its group is reaped by whoever adopts it; until then it is a
         // zombie, which signal 0 still finds, so the caller waits for it to go.

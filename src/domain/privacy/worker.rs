@@ -67,7 +67,7 @@ pub(crate) fn check_in_process() {
 
 /// Nested projection uses the disposable worker's own dependencies and watchdog.
 pub(crate) fn inline(repo: Option<&Path>, text: &str, mode: Mode) -> Option<Outcome> {
-    if !IN_WORKER.load(Ordering::Relaxed) {
+    if !IN_WORKER.load(Ordering::Relaxed) || text.len() > super::projector::MAX_UNIT_BYTES {
         return None;
     }
     Some(INLINE_STATE.with(|state| {
@@ -899,6 +899,12 @@ fn execute(request: &Request, loaded: &mut Option<Loaded>) -> crate::Result<Outc
         Mode::FreezeHydration | Mode::HydrateFrozenJsonl | Mode::HydrationValues
     ) {
         return frozen_hydration(request);
+    }
+    if matches!(request.mode, Mode::ProjectDelivery) {
+        return super::super::privacy_publication::delivery_worker::execute(
+            request.repo.as_deref(),
+            &request.text,
+        );
     }
     if matches!(request.mode, Mode::ProjectPublication) {
         return super::super::privacy_publication::project_worker(

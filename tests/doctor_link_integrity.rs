@@ -55,7 +55,7 @@ impl Lab {
             .arg("doctor")
             .args(args)
             .env_clear_local()
-            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+            .env("PATH", lab_env::path_without_runtimes())
             .env("HOME", self._root.path())
             .env("USERPROFILE", self._root.path())
             .env("AGIT_HOME", &self.home)

@@ -280,6 +280,10 @@ url = "2"
 # would count an image inside a code span, or miss an escaped or reference-style destination.
 pulldown-cmark = { version = "0.13", default-features = false, optional = true }
 
+# SHA-256 selects hardware acceleration at runtime and retains its software fallback.
+[target.'cfg(all(target_arch = "aarch64", unix))'.dependencies]
+sha2 = { version = "0.10", features = ["asm"] }
+
 [target.'cfg(target_os = "macos")'.dependencies]
 security-framework = { version = "3.7", optional = true }
 
