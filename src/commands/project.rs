@@ -9199,7 +9199,16 @@ mod tests {
         }
         let work = tempfile::tempdir().unwrap();
         let folder = work.path().canonicalize().unwrap();
-        let sessions = crate::adapter::pi::project_dir(&folder).unwrap();
+        // Only the flat override accepts this unwrapped folder. Rejecting it during the
+        // default Pi walk leaves history incomplete and keeps new conversations out.
+        let home = config::agit_home().unwrap();
+        let sessions = home.join(".pi/agent/sessions/project");
+        // SAFETY: `isolated` runs this test alone in its own process.
+        unsafe {
+            std::env::set_var("HOME", &home);
+            std::env::remove_var("PI_CODING_AGENT_DIR");
+            std::env::set_var("PI_CODING_AGENT_SESSION_DIR", &sessions);
+        }
         fs::create_dir_all(&sessions).unwrap();
         let started = |id: &str, extension_ran: bool| {
             let header = serde_json::json!({"type":"session","version":3,"id":id,
@@ -9216,6 +9225,10 @@ mod tests {
             }
         };
         started("before", true);
+        assert_eq!(
+            crate::adapter::pi::every_session_in_full().unwrap().len(),
+            1
+        );
         // A session of the folder that doesn't read yet, as one whose folder or file can't be
         // opened for now.
         let unreadable = sessions.join("2026-11-15T00-00-01-000Z_partial.jsonl");

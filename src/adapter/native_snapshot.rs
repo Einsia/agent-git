@@ -209,6 +209,11 @@ pub(crate) fn lookup_files_without_database(
         .map_err(|_| Unavailable::Unsupported)?
         .native_files_root()
         .map_err(|_| Unavailable::Unsupported)?;
+    if runtime == "pi"
+        && let Some(omp) = super::pi::omp_sessions_dir()
+    {
+        return lookup_files_in(runtime, id, &[&root, &omp], limits);
+    }
     lookup_files_at(runtime, id, &root, limits)
 }
 
@@ -302,20 +307,63 @@ fn file_source(runtime: &'static str, id: &str, path: PathBuf) -> Result<Source>
 }
 
 fn lookup_files_at(runtime: &'static str, id: &str, root: &Path, limits: Limits) -> Result<Source> {
-    match std::fs::symlink_metadata(root) {
-        Ok(metadata) if metadata.file_type().is_dir() => {}
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return Err(Unavailable::NotFound);
-        }
-        _ => return Err(Unavailable::Read),
-    }
+    lookup_files_in(runtime, id, &[root], limits)
+}
+
+// The entry budget and ambiguous-id check cover the whole runtime, not each store separately.
+fn lookup_files_in(
+    runtime: &'static str,
+    id: &str,
+    roots: &[&Path],
+    limits: Limits,
+) -> Result<Source> {
     let mut selected = None;
-    for (visited, entry) in walkdir::WalkDir::new(root).into_iter().enumerate() {
-        if visited >= limits.lookup_entries {
+    let mut visited = 0;
+    let mut seen = std::collections::HashSet::new();
+    for &root in roots {
+        // Agent directories may alias each other, but a sessions symlink must fail even
+        // when it points to a store we have already searched.
+        match std::fs::symlink_metadata(root) {
+            Ok(metadata) if metadata.file_type().is_dir() => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            _ => return Err(Unavailable::Read),
+        }
+        if roots.len() > 1
+            && !seen.insert(same_file::Handle::from_path(root).map_err(|_| Unavailable::Read)?)
+        {
+            continue;
+        }
+        find_file(runtime, id, root, limits, &mut visited, &mut selected)?;
+    }
+    let path = selected.ok_or(Unavailable::NotFound)?;
+    // Readers of the returned source need its records, so restore a cold carrier.
+    let path = if runtime == "codex" {
+        super::codex_rollout::restore(&path).map_err(|_| Unavailable::Read)?
+    } else {
+        path
+    };
+    file_source(runtime, id, path)
+}
+
+fn find_file(
+    runtime: &str,
+    id: &str,
+    root: &Path,
+    limits: Limits,
+    visited: &mut usize,
+    selected: &mut Option<PathBuf>,
+) -> Result<()> {
+    let mut entries = walkdir::WalkDir::new(root);
+    if runtime == "pi" {
+        entries = entries.max_depth(2);
+    }
+    for entry in entries {
+        *visited += 1;
+        if *visited > limits.lookup_entries {
             return Err(Unavailable::hit(
                 Stage::Lookup,
                 Limit::Entries,
-                visited + 1,
+                *visited,
                 limits.lookup_entries,
             ));
         }
@@ -340,29 +388,17 @@ fn lookup_files_at(runtime: &'static str, id: &str, root: &Path, limits: Limits)
                         })
                 }
                 // Pi names a session `<time>_<id>.jsonl`; the time holds no `_`.
-                "pi" => path
-                    .file_stem()
-                    .and_then(|stem| stem.to_str())
-                    .and_then(|stem| stem.split_once('_'))
-                    .is_some_and(|(time, named)| !time.is_empty() && named == id),
+                "pi" => entry.depth() == 2 && super::pi::named_id(path) == Some(id),
                 _ => path.file_stem().is_some_and(|stem| stem == id),
             };
         if matches {
             if selected.is_some() {
                 return Err(Unavailable::Ambiguous);
             }
-            selected = Some(path.to_owned());
+            *selected = Some(path.to_owned());
         }
     }
-    let path = selected.ok_or(Unavailable::NotFound)?;
-    // Readers of the returned source need its records, so a cold carrier is restored the way
-    // every other rollout lookup restores it.
-    let path = if runtime == "codex" {
-        super::codex_rollout::restore(&path).map_err(|_| Unavailable::Read)?
-    } else {
-        path
-    };
-    file_source(runtime, id, path)
+    Ok(())
 }
 
 pub(crate) fn finish(source: Source, bytes: Vec<u8>, limits: Limits) -> Result<Snapshot> {
@@ -1143,5 +1179,30 @@ mod tests {
             lookup_files_at("pi", &id[..8], root.path(), Limits::default()).unwrap_err(),
             Unavailable::NotFound
         );
+        let omp = tempfile::tempdir().unwrap();
+        let dir = omp.path().join("project");
+        std::fs::create_dir(&dir).unwrap();
+        let other = dir.join(path.file_name().unwrap());
+        std::fs::copy(&path, &other).unwrap();
+        let lookup = || lookup_files_in("pi", id, &[root.path(), omp.path()], Limits::default());
+        assert_eq!(lookup().unwrap_err(), Unavailable::Ambiguous);
+        let one_store = Limits {
+            lookup_entries: 3,
+            ..Limits::default()
+        };
+        let bounded = |second: &Path| lookup_files_in("pi", id, &[root.path(), second], one_store);
+        assert_eq!(bounded(root.path()).unwrap().path, path);
+        assert_eq!(
+            bounded(omp.path()).unwrap_err(),
+            Unavailable::hit(Stage::Lookup, Limit::Entries, 4, 3)
+        );
+        #[cfg(unix)]
+        {
+            let link = omp.path().join("sessions");
+            std::os::unix::fs::symlink(root.path(), &link).unwrap();
+            assert_eq!(bounded(&link).unwrap_err(), Unavailable::Read);
+        }
+        std::fs::remove_file(path).unwrap();
+        assert_eq!(lookup().unwrap().path, other);
     }
 }

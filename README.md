@@ -38,6 +38,18 @@ Adopting and recording the first version are one command — the in-between
 state ("linked, but unversioned") means nothing to anyone. To mark a session
 without versioning it (e.g. offline), pass `--link-only`.
 
+**Pi and OMP (oh-my-pi) imports.** Run `agit import <session-id> --from omp --link-only`
+to link an OMP conversation, or omit `--link-only` to record it. Both `--from omp`
+and `--from pi` search Pi's `~/.pi/agent/sessions/--<slug>--/` and
+OMP's `~/.omp/agent/sessions/<slug>/`. Both names use the same `pi` link.
+AGit reads `<timestamp>_<id>.jsonl` files with a v3 session header, including
+OMP's optional leading title record. The header's `cwd` determines the project.
+Set `PI_CODING_AGENT_DIR` to select just one agent directory (for example,
+`"$HOME/.omp/agent"`), not its `sessions` subdirectory.
+Listing and `--link-only` also search the absolute directory of flat files set by
+`PI_CODING_AGENT_SESSION_DIR`. Lineage lookup does not search that extra directory.
+The alias supports importing OMP transcripts; setup and launch still target Pi.
+
 Use a full native session ID and an explicit runtime and destination for lineage discovery.
 The terminal offers verified local bases, independent import, or cancellation. Noninteractive
 calls return choices without writing; pass `--onto <ref>` or `--independent` to select a path.
