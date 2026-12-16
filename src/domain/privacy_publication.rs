@@ -2803,7 +2803,7 @@ mod tests {
                     ],
                 },
                 id,
-                std::path::Path::new("/synthetic/workspace"),
+                crate::adapter::test_workspace(),
             )
             .unwrap();
         for source in ["trae", "trae-cn"] {

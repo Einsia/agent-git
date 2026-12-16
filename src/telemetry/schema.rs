@@ -315,7 +315,11 @@ mod tests {
             "agit",
             "import",
             "--bundle",
-            "/private-canary/bundle",
+            if cfg!(windows) {
+                r"C:\private-canary\bundle"
+            } else {
+                "/private-canary/bundle"
+            },
             "--from",
             "doubao-work",
             "--into",

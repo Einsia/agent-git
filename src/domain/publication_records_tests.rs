@@ -711,7 +711,7 @@ fn every_runtime_keeps_its_replies_and_tools_and_withholds_unmarked_user_message
             ),
             (
                 source,
-                json!({"type":"trae_session","session_id":"s","cwd":"/work"}),
+                json!({"type":"trae_session","session_id":"s","cwd":crate::adapter::test_workspace()}),
                 RuntimeContext,
             ),
             (

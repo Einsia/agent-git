@@ -819,6 +819,7 @@ adapter!(TraeCn, "trae-cn", "trae-cn");
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::adapter::test_workspace;
     fn conversation() -> Session {
         Session {
             id: "origin".into(),
@@ -835,7 +836,7 @@ mod tests {
     fn text_restore_preserves_order_and_terminal_boundary_for_both_products() {
         for adapter in [&Trae as &dyn Adapter, &TraeCn as &dyn Adapter] {
             let raw = adapter
-                .render(&conversation(), ID, Path::new("/workspace"))
+                .render(&conversation(), ID, test_workspace())
                 .unwrap();
             let parsed = adapter.parse(&raw).unwrap();
             assert_eq!(parsed.id, ID);
@@ -852,16 +853,14 @@ mod tests {
             assert_eq!(adapter.capability(), Capability::ExportOnly);
             assert!(
                 adapter
-                    .resume_command(ID, Path::new("/workspace"), None, None)
+                    .resume_command(ID, test_workspace(), None, None)
                     .is_none()
             );
         }
     }
     #[test]
     fn unknown_tool_output_is_not_successful_empty_output() {
-        let raw = Trae
-            .render(&conversation(), ID, Path::new("/workspace"))
-            .unwrap();
+        let raw = Trae.render(&conversation(), ID, test_workspace()).unwrap();
         let raw = raw
             .lines()
             .map(|line| {
@@ -892,9 +891,7 @@ mod tests {
     }
     #[test]
     fn mixed_identity_or_missing_message_owner_is_rejected() {
-        let raw = Trae
-            .render(&conversation(), ID, Path::new("/workspace"))
-            .unwrap();
+        let raw = Trae.render(&conversation(), ID, test_workspace()).unwrap();
         let bad = raw
             + &format!(
                 "{}\n",
@@ -919,7 +916,7 @@ mod tests {
     fn unsupported_content_or_missing_tool_details_fails_before_native_write() {
         let mut s = conversation();
         s.events.push(Event::text(EventKind::ToolUse, "tool", None));
-        assert!(Trae.render(&s, ID, Path::new("/workspace")).is_err());
+        assert!(Trae.render(&s, ID, test_workspace()).is_err());
         for kind in [
             EventKind::Other,
             EventKind::UserInterjection,
@@ -929,7 +926,7 @@ mod tests {
             session
                 .events
                 .push(Event::text(kind, "not disposable", None));
-            assert!(Trae.render(&session, ID, Path::new("/workspace")).is_err());
+            assert!(Trae.render(&session, ID, test_workspace()).is_err());
         }
     }
     #[test]
@@ -941,7 +938,7 @@ mod tests {
             Event::text(EventKind::UserPrompt, "Third pending question", None),
             Event::text(EventKind::UserPrompt, "Fourth pending question", None),
         ]);
-        let raw = Trae.render(&s, ID, Path::new("/workspace")).unwrap();
+        let raw = Trae.render(&s, ID, test_workspace()).unwrap();
         let users: Vec<String>=raw.lines().filter_map(|line| {
             let v:Value=serde_json::from_str(line).unwrap();
             if v["table"]!="history_v2" || v["data"]["content_source"]!="user_input" {return None;}
@@ -994,9 +991,7 @@ mod tests {
     }
     #[test]
     fn archived_messages_and_duplicate_history_do_not_create_visible_turns() {
-        let raw = Trae
-            .render(&conversation(), ID, Path::new("/workspace"))
-            .unwrap();
+        let raw = Trae.render(&conversation(), ID, test_workspace()).unwrap();
         let edited = raw
             .lines()
             .map(|line| {
@@ -1024,9 +1019,7 @@ mod tests {
     }
     #[test]
     fn finish_summary_is_a_reply_in_native_and_published_transcripts() {
-        let raw = Trae
-            .render(&conversation(), ID, Path::new("/workspace"))
-            .unwrap();
+        let raw = Trae.render(&conversation(), ID, test_workspace()).unwrap();
         let raw=raw.lines().map(|line| {
             let mut record:Value=serde_json::from_str(line).unwrap();
             if record["table"]=="chat_message_task" {
@@ -1057,7 +1050,7 @@ mod tests {
         assert!(blocks.iter().any(|block| block["text"] == "Final answer"));
         assert!(!blocks.iter().any(|block| block["type"] == "tool_use"));
         let pi = crate::adapter::pi::Pi
-            .render(&session, "pi-finish-test", Path::new("/workspace"))
+            .render(&session, "pi-finish-test", test_workspace())
             .unwrap();
         let parsed = crate::adapter::pi::Pi.parse(&pi).unwrap();
         assert!(
