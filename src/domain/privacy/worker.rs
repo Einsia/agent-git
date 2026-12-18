@@ -29,6 +29,8 @@ pub(crate) struct Request {
     /// How long the caller waits; the worker's own watchdog allows this much and a margin.
     #[serde(default)]
     pub deadline_ms: u64,
+    #[serde(default)]
+    pub retry_journal: bool,
     pub repo: Option<PathBuf>,
     pub mode: Mode,
     pub text: String,
@@ -49,6 +51,7 @@ pub(crate) struct Response {
 pub(crate) const WATCHDOG_FLOOR: Duration = Duration::from_secs(3);
 /// What the watchdog allows beyond the caller's own deadline.
 const WATCHDOG_MARGIN: Duration = Duration::from_secs(2);
+const JOURNAL_RETRY_CAP: Duration = Duration::from_millis(250);
 pub(crate) const NO_REQUEST_DEADLINE: u64 = u64::MAX;
 
 static IN_WORKER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -78,6 +81,7 @@ pub(crate) fn inline(repo: Option<&Path>, text: &str, mode: Mode) -> Option<Outc
             &Request {
                 id: 0,
                 deadline_ms: 0,
+                retry_journal: false,
                 repo: repo.map(Path::to_owned),
                 text: text.to_owned(),
                 mode,
@@ -885,7 +889,70 @@ fn status() -> crate::Result<Outcome> {
     })
 }
 
+/// Retry only journal access, before projection can append mappings. The public StoreBusy
+/// reason also covers unrelated failures and cannot establish that SQLite held a lock.
+fn journal_access<T>(
+    until: Option<Instant>,
+    mut access: impl FnMut() -> crate::Result<T>,
+) -> crate::Result<T> {
+    let Some(until) = until else {
+        return access();
+    };
+    let mut delay = Duration::from_millis(2);
+    loop {
+        let error = match access() {
+            Ok(value) => return Ok(value),
+            Err(error) => error,
+        };
+        let code = error
+            .downcast_ref::<rusqlite::Error>()
+            .and_then(rusqlite::Error::sqlite_error_code);
+        if !matches!(
+            code,
+            Some(rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked)
+        ) || until.saturating_duration_since(Instant::now()) <= delay
+        {
+            return Err(error);
+        }
+        #[cfg(debug_assertions)]
+        if let Some(marker) = std::env::var_os("AGIT_TEST_JOURNAL_RETRY_MARKER") {
+            let _ = std::fs::File::create_new(marker);
+        }
+        std::thread::sleep(delay);
+        if Instant::now() >= until {
+            return Err(error);
+        }
+        delay = (delay * 2).min(Duration::from_millis(32));
+    }
+}
+
+#[test]
+fn journal_contention_needs_a_sqlite_code_and_time_left() {
+    use rusqlite::{Error, ffi};
+    let sqlite = |code| {
+        anyhow::Error::new(Error::SqliteFailure(ffi::Error::new(code), None))
+            .context("read journal")
+    };
+    let deadline = || Some(Instant::now() + Duration::from_secs(1));
+    let mut locked = Some(sqlite(ffi::SQLITE_LOCKED));
+    journal_access(deadline(), || locked.take().map_or(Ok(()), Err)).unwrap();
+
+    for (until, error) in [
+        (deadline(), anyhow::anyhow!("database is locked")),
+        (deadline(), sqlite(ffi::SQLITE_CORRUPT)),
+        (Some(Instant::now()), sqlite(ffi::SQLITE_BUSY)),
+        (None, sqlite(ffi::SQLITE_LOCKED)),
+    ] {
+        let mut first = Some(error);
+        assert!(journal_access(until, || first.take().map_or(Ok(()), Err)).is_err());
+    }
+}
+
 fn execute(request: &Request, loaded: &mut Option<Loaded>) -> crate::Result<Outcome> {
+    let retry_until =
+        (request.retry_journal && matches!(request.mode, Mode::ProtectJsonl)).then(|| {
+            Instant::now() + Duration::from_millis(request.deadline_ms).min(JOURNAL_RETRY_CAP)
+        });
     ensure!(
         request.context.len() + request.text.len() <= super::projector::MAX_UNIT_BYTES,
         "privacy input exceeds its byte budget"
@@ -927,7 +994,21 @@ fn execute(request: &Request, loaded: &mut Option<Loaded>) -> crate::Result<Outc
     let root = keys::root()?;
     let hub = crate::infra::config::hub_url();
     let credential = crate::infra::credentials::load(&hub);
-    let (route, owner) = route(&root, &hub, credential.as_ref())?;
+    // Selecting an unbound journal reads its owner before opening the writable store.
+    let (route, owner) = journal_access(retry_until, || route(&root, &hub, credential.as_ref()))?;
+    // The cursor advances only on success. Dictionary fragments accept identical redelivery
+    // and reject conflicting values if a read stops partway through the journal.
+    let load_journal = |store: &storage::Store, dictionary: &mut Dictionary, cursor| {
+        journal_access(retry_until, || {
+            store.load_since(dictionary, cursor, |version| {
+                keys::cached(
+                    &root,
+                    owner.as_ref().context("privacy owner is not available")?,
+                    Some(version),
+                )
+            })
+        })
+    };
     // Start-up only loads what exists. Opening the journal creates it, and a read-only command
     // that merely starts the worker (`agit doctor`, `agit status`) must leave the privacy
     // directory as it found it; the first request that needs the journal creates it.
@@ -972,18 +1053,13 @@ fn execute(request: &Request, loaded: &mut Option<Loaded>) -> crate::Result<Outc
         let key = owner
             .as_ref()
             .and_then(|owner| keys::cached(&root, owner, None).ok());
-        let mut store = storage::Store::open(&route, owner.clone())?;
+        let mut store =
+            journal_access(retry_until, || storage::Store::open(&route, owner.clone()))?;
         if let Some(repo) = request.repo.as_deref() {
             let _ = super::association::remember(&mut store, repo);
         }
         let mut dictionary = Dictionary::default();
-        let (cursor, journal_complete) = store.load_since(&mut dictionary, 0, |version| {
-            keys::cached(
-                &root,
-                owner.as_ref().context("privacy owner is not available")?,
-                Some(version),
-            )
-        })?;
+        let (cursor, journal_complete) = load_journal(&store, &mut dictionary, 0)?;
         let mut policy_complete = true;
         if let Some(owner) = &owner {
             let adopted = credential
@@ -1165,16 +1241,10 @@ fn execute(request: &Request, loaded: &mut Option<Loaded>) -> crate::Result<Outc
     let loaded = loaded
         .as_mut()
         .context("privacy worker is not initialized")?;
-    let (cursor, complete) = loaded.projector.store.load_since(
+    let (cursor, complete) = load_journal(
+        &loaded.projector.store,
         &mut loaded.projector.dictionary,
         loaded.cursor,
-        |version| {
-            keys::cached(
-                &root,
-                owner.as_ref().context("privacy owner is not available")?,
-                Some(version),
-            )
-        },
     )?;
     // A newly readable dictionary may supply values for rules absent from the compiled policy.
     // Publish completeness only after those rules have been compiled successfully.
