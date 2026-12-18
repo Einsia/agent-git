@@ -10547,7 +10547,14 @@ fn an_upload_refused_as_diverged_is_told_at_the_turns_end_and_in_status() {
 }
 
 // Failure observations project metadata only; a concurrent worker can change it between reads.
-fn project_stop_timeout_snapshot(home: &Path, work: &Path, session: &str) -> String {
+fn project_stop_timeout_snapshot(
+    home: &Path,
+    work: &Path,
+    session: &str,
+    observed: Option<&str>,
+    refs: &std::collections::BTreeSet<String>,
+    upload_path: &dyn Fn(&str) -> PathBuf,
+) -> String {
     use agit::domain::stop_requests::Phase;
     use sha2::{Digest as _, Sha256};
     use std::collections::{BTreeMap, BTreeSet};
@@ -10703,6 +10710,7 @@ fn project_stop_timeout_snapshot(home: &Path, work: &Path, session: &str) -> Str
             .join("store/claude-code")
             .join(format!("{session}.json")),
     );
+    let mut target = observed.map(str::to_owned);
     let branch = match &claim {
         Err(_) => "unobserved",
         Ok((_, value)) => match value.get("branch") {
@@ -10710,13 +10718,14 @@ fn project_stop_timeout_snapshot(home: &Path, work: &Path, session: &str) -> Str
             Some(serde_json::Value::String(branch))
                 if gix::refs::FullName::try_from(format!("refs/heads/{branch}")).is_ok() =>
             {
+                target.get_or_insert_with(|| branch.clone());
                 "present_valid"
             }
             Some(_) => "present_invalid",
         },
     };
     let mut output = format!(
-        "non_atomic=true; directory={directory_status}; claim={}; branch={branch}",
+        "non_atomic=true; directory={directory_status}; claim={}; claim_branch={branch}",
         status(&claim)
     );
     let mut unclassified = BTreeMap::<&str, usize>::new();
@@ -10850,6 +10859,14 @@ fn project_stop_timeout_snapshot(home: &Path, work: &Path, session: &str) -> Str
                 } else if let Some(tag) = tag {
                     row.push_str(&format!(" adoption_state={tag}"));
                     if tag != "accepting" {
+                        // A failed declaration can remove the birth ref before a claim exists.
+                        let planned = &value["state"]["claim"];
+                        if request == Some(id.as_str())
+                            && planned["session"] == session
+                            && let Some(branch) = planned["branch"].as_str()
+                        {
+                            target.get_or_insert_with(|| branch.to_owned());
+                        }
                         row.push_str(&format!(
                             " adoption_request_match={}",
                             request == Some(id.as_str())
@@ -10865,8 +10882,31 @@ fn project_stop_timeout_snapshot(home: &Path, work: &Path, session: &str) -> Str
         output.push_str(&row);
         matched += 1;
     }
+    let (git_ref, upload) = match target {
+        Some(branch) => {
+            let upload = match read(&upload_path(&branch)) {
+                Err("missing") => "absent",
+                Ok((_, value)) if value["state"] == "started" => "started",
+                Ok((_, value))
+                    if matches!(value["state"].as_str(), Some("uploaded" | "failed")) =>
+                {
+                    "terminal"
+                }
+                _ => "unreadable",
+            };
+            (
+                if refs.contains(&branch) {
+                    "present"
+                } else {
+                    "absent"
+                },
+                upload,
+            )
+        }
+        None => ("unknown", "unknown"),
+    };
     output.push_str(&format!(
-        "; matched_observed={matched}; unclassified={unclassified:?}; output_limited={output_limited}; absence_is_not_nonadmission=true"
+        "; git_ref={git_ref}; upload_file={upload}; matched_observed={matched}; unclassified={unclassified:?}; output_limited={output_limited}; absence_is_not_nonadmission=true"
     ));
     output
 }
@@ -11037,12 +11077,13 @@ fn an_automatic_upload_the_hub_did_not_answer_is_tried_again_by_its_folder() {
         use sha2::Digest as _;
         hex::encode(sha2::Sha256::digest(value.as_bytes()))[..24].to_owned()
     };
-    let record = |branch: &str| -> Option<serde_json::Value> {
-        let path = home
-            .join("projects/uploads")
+    let upload_path = |branch: &str| {
+        home.join("projects/uploads")
             .join(digest("alice/app"))
-            .join(format!("{}.json", digest(branch)));
-        serde_json::from_slice(&fs::read(path).ok()?).ok()
+            .join(format!("{}.json", digest(branch)))
+    };
+    let record = |branch: &str| -> Option<serde_json::Value> {
+        serde_json::from_slice(&fs::read(upload_path(branch)).ok()?).ok()
     };
     let branches = || -> std::collections::BTreeSet<String> {
         git(
@@ -11098,23 +11139,32 @@ fn an_automatic_upload_the_hub_did_not_answer_is_tried_again_by_its_folder() {
             String::from_utf8_lossy(&stopped.stdout),
             String::from_utf8_lossy(&stopped.stderr),
         );
+        let diagnostic = |branch: Option<&str>| {
+            format!(
+                "; Stop metadata: {}",
+                project_stop_timeout_snapshot(
+                    &home,
+                    &work,
+                    session,
+                    branch,
+                    &branches(),
+                    &upload_path
+                )
+            )
+        };
         wait_with_diagnostic(
             &branch_wait,
             &|| {
                 *found.borrow_mut() = branches().difference(&before).next().cloned();
                 found.borrow().is_some()
             },
-            &|| {
-                format!(
-                    "; Stop metadata: {}",
-                    project_stop_timeout_snapshot(&home, &work, session)
-                )
-            },
+            &|| diagnostic(None),
         );
         let branch = found.into_inner().unwrap();
-        wait(
+        wait_with_diagnostic(
             &format!("the upload outcome for Stop {session} on {branch}"),
             &|| record(&branch).is_some_and(|record| record["state"] != "started"),
+            &|| diagnostic(Some(&branch)),
         );
         branch
     };
@@ -11939,7 +11989,56 @@ fn an_automatic_upload_the_hub_did_not_answer_is_tried_again_by_its_folder() {
     // The Hub takes the push, and only its answer is lost: it is recorded as uploaded, once.
     hub.cut_receives.lock().unwrap().push(Cut::AfterApplying);
     let receives = hub.posts.load(Ordering::Acquire);
-    let landed = upload(LANDED, "alpha landed", &[]);
+    // Hold the WAL journal exclusively until the metadata worker actually encounters
+    // contention. Closing on a timer could let an implementation without retries pass.
+    let landed = {
+        use agit::domain::privacy::keys;
+        let owner = keys::owner(&hub.base, "account-1").unwrap();
+        let journal =
+            keys::owner_directory(&home.join("privacy"), &owner).join("dictionary/journal.sqlite");
+        let connection = rusqlite::Connection::open_with_flags(
+            journal,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE,
+        )
+        .unwrap();
+        connection
+            .execute_batch("PRAGMA locking_mode=EXCLUSIVE; BEGIN EXCLUSIVE;")
+            .unwrap();
+        let marker = temp.path().join("journal-retry");
+        thread::scope(|scope| {
+            let signal = &marker;
+            scope.spawn(move || {
+                let deadline = Instant::now() + Duration::from_secs(90);
+                while !signal.exists() {
+                    assert!(
+                        Instant::now() < deadline,
+                        "metadata did not retry journal contention"
+                    );
+                    thread::sleep(Duration::from_millis(2));
+                }
+                connection.close().unwrap();
+            });
+            upload(
+                LANDED,
+                "alpha landed",
+                &[("AGIT_TEST_JOURNAL_RETRY_MARKER", marker.to_str().unwrap())],
+            )
+        })
+    };
+    let claim = agit::domain::link::get_checked(&native_store, "claude-code", LANDED)
+        .unwrap()
+        .unwrap();
+    assert_eq!(claim.branch.as_ref(), Some(&landed));
+    let adoptions = fs::read_dir(project_queue.directory())
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "adoption"))
+        .map(|path| serde_json::from_slice::<serde_json::Value>(&fs::read(path).unwrap()).unwrap())
+        .filter(|row| row["state"]["claim"]["session"] == LANDED)
+        .collect::<Vec<_>>();
+    assert_eq!(adoptions.len(), 1);
+    assert_eq!(adoptions[0]["state"]["state"], "adopted");
+    assert_eq!(adoptions[0]["state"]["claim"]["branch"], landed);
     assert_eq!(record(&landed).unwrap()["state"], "uploaded");
     assert_eq!(
         on_hub(&landed),

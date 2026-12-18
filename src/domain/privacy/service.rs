@@ -28,6 +28,8 @@ pub(crate) enum Budget {
     Live,
     /// Saving, importing, pushing, memory and share or export: seconds, more for more bytes.
     Durable,
+    /// Durable metadata must pass protection before a new session can persist its claim.
+    Metadata,
     ImportRecord,
 }
 
@@ -37,7 +39,7 @@ impl Budget {
     fn lock_wait(self) -> Duration {
         match self {
             Self::Live => LIVE_LOCK_WAIT,
-            Self::Durable | Self::ImportRecord => Duration::ZERO,
+            Self::Durable | Self::Metadata | Self::ImportRecord => Duration::ZERO,
         }
     }
 
@@ -45,7 +47,7 @@ impl Budget {
         match self {
             Self::Live => LIVE_BUDGET,
             Self::ImportRecord => Duration::MAX,
-            Self::Durable => {
+            Self::Durable | Self::Metadata => {
                 let mib = u32::try_from(bytes.div_ceil(1024 * 1024)).unwrap_or(u32::MAX);
                 DURABLE_BASE
                     .saturating_add(DURABLE_PER_MIB.saturating_mul(mib))
@@ -220,6 +222,18 @@ impl Process {
         mode: Mode,
         remaining: Duration,
     ) -> Result<Outcome, Failure> {
+        self.request_with_policy(repo, context, text, mode, remaining, false)
+    }
+
+    fn request_with_policy(
+        &mut self,
+        repo: Option<&Path>,
+        context: &str,
+        text: &str,
+        mode: Mode,
+        remaining: Duration,
+        retry_journal: bool,
+    ) -> Result<Outcome, Failure> {
         // A reply that arrived after its caller stopped waiting belongs to no one now.
         while let Ok(stale) = self.receive.try_recv() {
             if let Err(error) = stale {
@@ -230,6 +244,7 @@ impl Process {
         let id = self.next_id;
         let request = Request {
             id,
+            retry_journal,
             deadline_ms: u64::try_from(remaining.as_millis())
                 .unwrap_or(worker::NO_REQUEST_DEADLINE),
             repo: repo.map(Path::to_owned),
@@ -622,7 +637,10 @@ impl std::error::Error for Pending {}
 
 /// `text` protected for a commit, or [`Pending`] while it has not passed protection in full.
 pub fn protect_for_commit(repo: Option<&Path>, text: &str, mode: Mode) -> Result<String, Pending> {
-    let outcome = transform(repo, text, mode);
+    checked_content(transform(repo, text, mode))
+}
+
+fn checked_content(outcome: Outcome) -> Result<String, Pending> {
     if !passed(&outcome) {
         return Err(Pending::of(&outcome));
     }
@@ -716,7 +734,7 @@ fn transform_with(
         crate::telemetry::observe(crate::telemetry::Observation::PrivacyPending {
             budget: match budget {
                 Budget::Live => "live",
-                Budget::Durable => "durable",
+                Budget::Durable | Budget::Metadata => "durable",
                 Budget::ImportRecord => "import_record",
             },
             reason: reason_name(outcome.reason),
@@ -820,6 +838,7 @@ fn transform_inner(
     let hydration_operation = hydrates.then(|| uuid::Uuid::new_v4().to_string());
     // Placeholders can be much shorter than their originals; the durable cap bounds restoration.
     let per_request = matches!(budget, Budget::ImportRecord);
+    let retry_journal = matches!(budget, Budget::Metadata);
     let budget = budget.for_input(if hydrates {
         crate::domain::storage::MAX_MATERIALIZED_BYTES
     } else {
@@ -915,15 +934,16 @@ fn transform_inner(
         } else if oversized && matches!(mode, Mode::ProtectEnvelopes) {
             protect_oversized_envelope(process, repo, &text[cursor..end], &remaining)
         } else if oversized {
-            protect_oversized_line(process, repo, &text[cursor..end], &remaining)
+            protect_oversized_line(process, repo, &text[cursor..end], &remaining, retry_journal)
         } else {
             process
-                .request(
+                .request_with_policy(
                     repo,
                     if cursor == 0 { context } else { "" },
                     &text[cursor..end],
                     mode,
                     remaining(),
+                    retry_journal,
                 )
                 .and_then(|batch| {
                     validate(&text[cursor..end], &batch, mode).map_err(Failure::Protocol)?;
@@ -1166,7 +1186,7 @@ fn protect_oversized_envelope(
     let mut envelope =
         crate::domain::storage::parse_envelope_line(line).map_err(Failure::Protocol)?;
     let native = envelope.content.to_string();
-    let mut outcome = protect_oversized_line(process, repo, &native, remaining)?;
+    let mut outcome = protect_oversized_line(process, repo, &native, remaining, false)?;
     if !passed(&outcome) {
         return Ok(skipped(
             line,
@@ -1198,6 +1218,7 @@ fn protect_oversized_line(
     repo: Option<&Path>,
     line: &str,
     remaining: &dyn Fn() -> Duration,
+    retry_journal: bool,
 ) -> Result<Outcome, Failure> {
     let body = line.strip_suffix('\n').unwrap_or(line);
     let newline = &line[body.len()..];
@@ -1258,7 +1279,14 @@ fn protect_oversized_line(
     if encoded > MAX_UNIT_BYTES - WINDOW_CONTEXT_BYTES || stubbed.len() > MAX_UNIT_BYTES {
         return Ok(skipped(line, Reason::Oversize));
     }
-    let batch = process.request(repo, "", &stubbed, Mode::ProtectJsonl, remaining())?;
+    let batch = process.request_with_policy(
+        repo,
+        "",
+        &stubbed,
+        Mode::ProtectJsonl,
+        remaining(),
+        retry_journal,
+    )?;
     validate(&stubbed, &batch, Mode::ProtectJsonl).map_err(Failure::Protocol)?;
     if !passed(&batch) {
         return Ok(skipped(
@@ -1914,7 +1942,13 @@ pub fn protect_metadata(
         reason: Some(Reason::ProtocolError),
     };
     let input = serde_json::to_string(&fields).map_err(|_| malformed())?;
-    let protected = protect_for_commit(Some(repo), &input, Mode::ProtectJsonl)?;
+    let protected = checked_content(transform_with(
+        Some(repo),
+        "",
+        &input,
+        Mode::ProtectJsonl,
+        Budget::Metadata,
+    ))?;
     let values = serde_json::from_str::<Vec<String>>(&protected)
         .ok()
         .filter(|values| values.len() == fields.len())
