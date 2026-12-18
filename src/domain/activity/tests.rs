@@ -15,7 +15,21 @@ fn save(
     layout: meta::LayoutVersion,
     turn: u32,
 ) -> String {
-    let mut metadata = Meta::new(sid.into(), "claude-code".into(), "/fixture".into());
+    save_runtime(repo, log, sid, "claude-code", author, date, layout, turn)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn save_runtime(
+    repo: &Repo,
+    log: &str,
+    sid: &str,
+    runtime: &str,
+    author: &str,
+    date: &str,
+    layout: meta::LayoutVersion,
+    turn: u32,
+) -> String {
+    let mut metadata = Meta::new(sid.into(), runtime.into(), "/fixture".into());
     metadata.layout = layout;
     metadata.turn = Some(turn);
     // Every version carries the largest metadata agit writes: a reader with a smaller cap fails
@@ -800,6 +814,141 @@ fn messages_are_selected_by_the_time_their_harness_recorded() {
         [
             (early.clone(), "sent before range".into()),
             (early, "untimed answer".into()),
+        ]
+    );
+}
+
+/// Pins Antigravity message-time selection: `USER_INPUT` and `PLANNER_RESPONSE` steps record their
+/// send time in `created_at` rather than `timestamp`, so `SelectBy::Sent` places a late-saved
+/// session in the window of its `created_at` timestamps with `SentBasis::Recorded`. `SelectBy::Saved`
+/// selects by the later save day instead. Without reading `created_at` for Antigravity, late-saved
+/// messages fall back to commit time and miss their send-day window.
+#[test]
+fn antigravity_messages_are_selected_by_created_at() {
+    let temp = tempfile::tempdir().unwrap();
+    let repo = Repo::init(temp.path()).unwrap();
+    let sid = format!("agit-{}", "f".repeat(40));
+    let log = transcript::wrap_lines(
+        &format!(
+            "{}\n{}\n",
+            json!({
+                "step_index": 0,
+                "source": "USER_EXPLICIT",
+                "type": "USER_INPUT",
+                "status": "DONE",
+                "created_at": "2026-10-01T09:00:00Z",
+                "content": "<USER_REQUEST>\nHello Antigravity\n</USER_REQUEST>"
+            }),
+            json!({
+                "step_index": 1,
+                "source": "MODEL",
+                "type": "PLANNER_RESPONSE",
+                "status": "DONE",
+                "created_at": "2026-10-01T09:00:05Z",
+                "content": "Hi from model"
+            }),
+        ),
+        "antigravity-cli",
+        &sid,
+    );
+    let saved_commit = save_runtime(
+        &repo,
+        &log,
+        &sid,
+        "antigravity-cli",
+        "alice",
+        "2026-10-05T12:00:00Z",
+        meta::LayoutVersion::V1,
+        1,
+    );
+
+    let by_sent = pages(
+        &repo,
+        &mut Fixed::default(),
+        Query {
+            since: "2026-10-01".into(),
+            before: "2026-10-02".into(),
+            limit: Some(10),
+            select_by: SelectBy::Sent,
+            ..query()
+        },
+        || {},
+    );
+    assert!(by_sent.iter().all(|page| !page.incomplete));
+    assert_eq!(
+        texts(&by_sent),
+        [
+            (saved_commit.clone(), "Hello Antigravity".into()),
+            (saved_commit.clone(), "Hi from model".into()),
+        ]
+    );
+    let sent_meta: Vec<_> = by_sent
+        .iter()
+        .flat_map(|page| &page.contributions)
+        .flat_map(|c| &c.messages)
+        .map(|m| (m.sent_at.as_str(), m.sent_basis))
+        .collect();
+    assert_eq!(
+        sent_meta,
+        [
+            ("2026-10-01T09:00:00Z", SentBasis::Recorded),
+            ("2026-10-01T09:00:05Z", SentBasis::Recorded),
+        ]
+    );
+
+    let saved_on_send_day = pages(
+        &repo,
+        &mut Fixed::default(),
+        Query {
+            since: "2026-10-01".into(),
+            before: "2026-10-02".into(),
+            limit: Some(10),
+            select_by: SelectBy::Saved,
+            ..query()
+        },
+        || {},
+    );
+    assert!(texts(&saved_on_send_day).is_empty());
+
+    let saved_later = pages(
+        &repo,
+        &mut Fixed::default(),
+        Query {
+            since: "2026-10-05".into(),
+            before: "2026-10-06".into(),
+            limit: Some(10),
+            select_by: SelectBy::Saved,
+            ..query()
+        },
+        || {},
+    );
+    assert!(saved_later.iter().all(|page| !page.incomplete));
+    assert_eq!(
+        texts(&saved_later),
+        [
+            (saved_commit.clone(), "Hello Antigravity".into()),
+            (saved_commit, "Hi from model".into()),
+        ]
+    );
+    assert_eq!(
+        saved_later[0].contributions[0].saved_at,
+        "2026-10-05T12:00:00Z"
+    );
+    assert_eq!(
+        saved_later[0].contributions[0].time_basis,
+        TimeBasis::CommittedAt
+    );
+    let saved_meta: Vec<_> = saved_later
+        .iter()
+        .flat_map(|page| &page.contributions)
+        .flat_map(|c| &c.messages)
+        .map(|m| (m.sent_at.as_str(), m.sent_basis))
+        .collect();
+    assert_eq!(
+        saved_meta,
+        [
+            ("2026-10-01T09:00:00Z", SentBasis::Recorded),
+            ("2026-10-01T09:00:05Z", SentBasis::Recorded),
         ]
     );
 }
