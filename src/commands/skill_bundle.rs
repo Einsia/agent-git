@@ -80,6 +80,7 @@ pub const SUBSKILLS: &[(&str, &str)] = subskills![
     "search",
     "secrets",
     "setup",
+    "skill",
     "share",
     "show",
     "status",

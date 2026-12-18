@@ -105,6 +105,7 @@ pub mod scan;
 #[path = "secrets.rs"]
 pub mod secret_vault;
 pub mod setup;
+pub mod skill;
 pub(crate) mod skill_bundle;
 pub mod team_skills;
 
@@ -1567,6 +1568,8 @@ pub enum Commands {
     Repair(repair::Args),
     /// Install all integrations at once: hooks + skill + mcp + AGENTS.md (idempotent)
     Setup(setup::Args),
+    /// Export an AgentGit Skill archive for manual client upload
+    Skill(skill::Args),
     /// Upgrade to the latest version the hub announces (--check only reports)
     Upgrade(upgrade::Args),
     /// Integrity check: VIEW self-consistency + append-only transcripts (--check-backend goes online)
@@ -1640,6 +1643,7 @@ pub fn command_name(command: &Commands) -> &'static str {
         Commands::Secrets(_) => "secrets",
         Commands::Repair(_) => "repair",
         Commands::Setup(_) => "setup",
+        Commands::Skill(_) => "skill",
         Commands::Upgrade(_) => "upgrade",
         Commands::Doctor(_) => "doctor",
         Commands::Hooks(_) => "hooks",

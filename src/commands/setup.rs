@@ -1757,6 +1757,19 @@ fn install_skill(runtime: Targets<'_>, installed_only: bool) -> SetupReport {
         if !runtime.wants(name) {
             continue;
         }
+        if name == "doubao-work"
+            && !skill_path(name)
+                .and_then(|path| path.parent().map(Path::to_path_buf))
+                .is_some_and(|parent| parent.is_dir())
+        {
+            if runtime.named(name) {
+                ui::warning(
+                    "Doubao Work's Skill directory was not found. Open Doubao Work first, then retry setup.",
+                );
+                report.merge(SetupReport::failure());
+            }
+            continue;
+        }
         if off.contains(name) {
             // Turned off by the person; only setting it up for this runtime by name turns it on.
             if installed_only || !runtime.named(name) {
@@ -1990,6 +2003,10 @@ pub(crate) fn legacy_inline_skill_path(runtime: &str) -> Option<PathBuf> {
             .map(|cwd| cwd.join("AGENTS.md")),
         _ => None,
     }
+}
+
+pub(crate) fn write_skill_bundle(dir: &Path) -> bool {
+    install_skill_dir(dir, "archive").succeeded() && skill_bundle_complete(dir)
 }
 
 fn install_skill_dir(dir: &Path, runtime: &str) -> SetupReport {

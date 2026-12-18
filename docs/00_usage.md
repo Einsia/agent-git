@@ -145,6 +145,29 @@ agit setup --runtime antigravity-ide
 cd ~/Projects/payments && agit setup --agents-md     # install just the project-level block
 ```
 
+Trae and Trae CN use separate global Skill directories. Setup and upgrades manage the
+bundle in `~/.trae/skills/agit/` and `~/.trae-cn/skills/agit/`, respectively.
+To install the Skill for just one edition, run:
+
+```sh
+agit setup --skill --runtime trae
+agit setup --skill --runtime trae-cn
+```
+
+Doubao Work stores user Skills inside its application profile. Open the app once, then install. On
+Windows, setup searches the roaming and local application-data roots. On macOS and Linux it uses
+the user application-data root. Existing profiles are discovered by their workspace Skill
+directory, and setup does not create a Doubao profile.
+
+```sh
+agit setup --skill --runtime doubao-work
+```
+
+Claude Desktop imports Skills through its Skills settings. Create a ZIP with the bundled command
+references using `agit skill archive "$HOME/Downloads/agit-skill.zip"`, then upload that archive
+in Claude's Skills settings. The Skill's command examples require an execution environment with
+`agit` on PATH. Claude Desktop refreshes the Skill through its own settings.
+
 With hooks installed, Claude Code, hook-enabled Codex and Antigravity (CLI, IDE and 2.0)
 save completed turns in enrolled folders without `agit commit`. Manual settlement stays useful — see the
 milestones in 3.2.

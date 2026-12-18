@@ -211,6 +211,7 @@ walkdir = "2"
 ruzstd = "0.9"
 same-file = "1"
 tempfile = "3"
+zip = { version = "2", default-features = false, features = ["deflate"] }
 # File locks: hooks can fire concurrently (two sessions opened at once), so writes
 # to the store must be serialized.
 fs2 = "0.4"

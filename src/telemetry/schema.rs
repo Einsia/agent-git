@@ -686,6 +686,10 @@ mod tests {
     #[test]
     fn canonical_and_nested_commands_keep_their_names() {
         assert_eq!(capture(&["agit", "run", "private"])["command"], "run");
+        let archive = capture(&["agit", "skill", "archive", "private-skill.zip"]);
+        assert_eq!(archive["command_path"], "skill archive");
+        assert_eq!(archive["arg_path"], true);
+        assert!(!archive.to_string().contains("private-skill.zip"));
         assert_eq!(
             capture(&["agit", "repo", "collab", "add", "private", "private"])["subcommand"],
             "collab add"

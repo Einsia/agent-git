@@ -50,6 +50,25 @@ use std::path::{Path, PathBuf};
 
 pub struct OpenCode;
 
+pub(crate) fn skill_dir() -> Result<PathBuf> {
+    skill_dir_from(
+        std::env::var_os("XDG_CONFIG_HOME").as_deref(),
+        crate::infra::config::user_home().as_deref(),
+    )
+}
+
+fn skill_dir_from(
+    xdg_config_home: Option<&std::ffi::OsStr>,
+    home: Option<&Path>,
+) -> Result<PathBuf> {
+    let config = xdg_config_home
+        .filter(|path| Path::new(path).is_absolute())
+        .map(PathBuf::from)
+        .or_else(|| home.map(|home| home.join(".config")))
+        .context("neither an absolute XDG_CONFIG_HOME nor the user home is set")?;
+    Ok(config.join("opencode/skills/agit"))
+}
+
 mod compaction_state;
 pub(crate) use compaction_state::CompactionState;
 mod storage;
@@ -2587,6 +2606,23 @@ fn install_via(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn skill_directory_uses_only_absolute_xdg_config_overrides() {
+        let custom = Path::new("/custom/config");
+        assert_eq!(
+            skill_dir_from(Some(custom.as_os_str()), Some(Path::new("/home/user"))).unwrap(),
+            custom.join("opencode/skills/agit")
+        );
+        assert_eq!(
+            skill_dir_from(
+                Some(Path::new("relative").as_os_str()),
+                Some(Path::new("/home/user"))
+            )
+            .unwrap(),
+            Path::new("/home/user/.config/opencode/skills/agit")
+        );
+    }
 
     #[test]
     fn canonical_record_emission_preserves_native_wrapper_bytes() {

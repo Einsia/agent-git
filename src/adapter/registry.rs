@@ -28,17 +28,17 @@ fn user_skill(relative: &str) -> crate::Result<PathBuf> {
 }
 
 runtimes! {
-    ("claude-code", "Claude Code", ["claude", "cc"], super::claude_code::ClaudeCode, Some(|| user_skill(".claude/skills/agit"))),
+    ("claude-code", "Claude Code", ["claude", "cc"], super::claude_code::ClaudeCode, Some(super::claude_code::skill_dir)),
     ("codex", "Codex", ["cx", "chatgpt-desktop", "chatgpt", "chatgpt-app", "codex-app"], super::codex::Codex, Some(|| Ok(super::codex::codex_home()?.join("skills/agit")))),
-    ("trae", "Trae", [], super::trae::Trae, None),
-    ("trae-cn", "Trae CN", [], super::trae::TraeCn, None),
+    ("trae", "Trae", [], super::trae::Trae, Some(|| user_skill(".trae/skills/agit"))),
+    ("trae-cn", "Trae CN", [], super::trae::TraeCn, Some(|| user_skill(".trae-cn/skills/agit"))),
     ("cursor", "Cursor", [], super::cursor::Cursor, Some(|| user_skill(".cursor/skills/agit"))),
     ("claude-desktop", "Claude Desktop", ["claude-app"], super::claude_desktop::ClaudeDesktop, None),
-    ("opencode", "OpenCode", [], super::opencode::OpenCode, Some(|| user_skill(".config/opencode/skills/agit"))),
+    ("opencode", "OpenCode", [], super::opencode::OpenCode, Some(super::opencode::skill_dir)),
     ("hermes", "Hermes", ["hermes-agent"], super::hermes::Hermes, Some(|| Ok(super::hermes::home()?.join("skills/agit")))),
     ("openclaw", "OpenClaw", [], super::openclaw::OpenClaw, Some(|| Ok(super::openclaw::home()?.join("skills/agit")))),
     ("workbuddy", "WorkBuddy", ["workbuddy-ai"], super::workbuddy::WorkBuddy, Some(|| Ok(super::workbuddy::home()?.join("skills/agit")))),
-    ("doubao-work", "Doubao Work", ["doubao"], super::doubao_work::DoubaoWork, None),
+    ("doubao-work", "Doubao Work", ["doubao"], super::doubao_work::DoubaoWork, Some(crate::infra::config::doubao_work_skill_dir)),
     ("gemini-cli", "Gemini CLI", ["gemini"], super::gemini_cli::GeminiCli, Some(|| Ok(super::gemini_cli::home()?.join("skills/agit")))),
     ("pi", "Pi", ["omp"], super::pi::Pi, Some(|| Ok(super::pi::home()?.join("skills/agit")))),
     ("antigravity-cli", "Antigravity CLI", ["agy"], super::antigravity_cli::AntigravityCli, Some(|| user_skill(".gemini/antigravity-cli/skills/agit"))),
