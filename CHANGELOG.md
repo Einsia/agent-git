@@ -8,6 +8,14 @@ its [GitHub Release](https://github.com/Einsia/agent-git/releases), and the
 
 ## [Unreleased]
 
+## [0.2.90] - 2026-12-18
+
+### Fixed
+
+- Activity filtered by send time now uses the recorded `created_at` timestamp
+  for Antigravity CLI and IDE messages, so they appear on the day they were
+  sent even when you save the session later.
+
 ## [0.2.89] - 2026-12-18
 
 ### Fixed
