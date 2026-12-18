@@ -332,6 +332,10 @@ pub enum HarnessEvent {
         turn_id: String,
         prompt: Option<String>,
     },
+    AttributedTurnStarted {
+        turn_id: String,
+        attribution: crate::rc::supervisor::MessageAttribution,
+    },
     ItemStarted {
         item_id: String,
         kind: ItemKind,
@@ -882,9 +886,10 @@ impl AnyDriver {
     pub async fn enqueue(
         &mut self,
         request: crate::rc::native_queue::Request,
+        attribution: crate::rc::supervisor::MessageAttribution,
     ) -> crate::Result<Value> {
         match self {
-            AnyDriver::Codex(driver) => driver.enqueue(request).await,
+            AnyDriver::Codex(driver) => driver.enqueue(request, attribution).await,
             _ => anyhow::bail!("this runtime does not offer a shared native queue"),
         }
     }

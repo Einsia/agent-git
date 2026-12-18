@@ -30,6 +30,7 @@ pub(super) enum SessionOpening {
 }
 
 pub(super) struct PreparedSpawn {
+    pub(super) hub: String,
     pub(super) capture_project: Option<(String, PathBuf)>,
     pub(super) local_owner: bool,
     pub(super) prior_entry: Option<roster::Entry>,
@@ -490,7 +491,7 @@ impl PreparedSpawn {
             .check()
             .map_err(SpawnFailure::before_launch)?;
         let mut session = Session::launch(
-            info, self.spec.clone(), out, self.notes.clone(),
+            info, &self.hub, self.spec.clone(), out, self.notes.clone(),
             self.confinement.clone(), self.settlement.clone(), self.generation,
         ).await.map_err(|failure| {
             if self.spec.resume_from.is_some() && failure.is_external_writer() {

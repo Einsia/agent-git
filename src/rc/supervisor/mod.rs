@@ -1014,7 +1014,7 @@ impl Denials {
     }
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct MessageAttribution {
     pub by: Option<String>,
     pub sender: Option<crate::protocol::MessageSender>,
@@ -1464,6 +1464,7 @@ pub enum Command {
         reply: Ticket<TurnStartOutcome>,
     },
     Enqueue {
+        attribution: MessageAttribution,
         request: crate::rc::native_queue::Request,
         reply: Ticket<serde_json::Value>,
     },
@@ -1695,6 +1696,7 @@ impl Session {
     #[allow(clippy::too_many_arguments)]
     pub async fn launch(
         mut info: SessionInfo,
+        hub: &str,
         spec: LaunchSpec,
         out: mpsc::Sender<Frame>,
         notes: mpsc::Sender<SessionNote>,
@@ -1746,6 +1748,36 @@ impl Session {
                 crate::rc::harness::AttachOnlyNotRunning.into(),
             ));
         }
+        // Snapshot offline consumption before subscribing: an item written during
+        // attachment can still arrive live and needs its original attribution.
+        let mut restored = None;
+        if let (Some(context), Some(native)) = (&source_context, spec.resume_from.clone()) {
+            let context = context.clone();
+            let roots = confinement.borrow().roots.clone();
+            let expected = cwd.clone();
+            let workspace = info.workspace_id.clone();
+            let hub = hub.to_owned();
+            restored = tokio::task::spawn_blocking(move || -> crate::Result<_> {
+                let dir = super::native_queue::pending_dir(
+                    &crate::rc::rc_dir()?.join("shared-native-queue"),
+                    &hub,
+                    &workspace,
+                    &context.source.source_id,
+                    &native,
+                )?;
+                if !dir.try_exists()? {
+                    return Ok(None);
+                }
+                let thread = context.locate(&native, &roots)?;
+                anyhow::ensure!(thread.cwd == expected, "native queue directory changed");
+                let pending =
+                    super::native_queue::restore_pending(&dir, &thread.transcript, &native)?;
+                Ok(Some((native, pending)))
+            })
+            .await
+            .map_err(|e| crate::rc::harness::proc::LaunchError::not_spawned(e.into()))?
+            .map_err(crate::rc::harness::proc::LaunchError::not_spawned)?;
+        }
         let mut driver = match &source_context {
             Some(context) => {
                 let source = context
@@ -1791,7 +1823,15 @@ impl Session {
                     thread.cwd == cwd,
                     "native conversation directory changed during attachment"
                 );
-                crate::rc::local_goal::validate_header(&thread.transcript, &native, &cwd)
+                crate::rc::local_goal::validate_header(&thread.transcript, &native, &cwd)?;
+                if let AnyDriver::Codex(codex) = &mut driver
+                    && codex.shared_executor()
+                    && let Some((expected, pending)) = restored
+                {
+                    anyhow::ensure!(native == expected, "native queue thread changed");
+                    codex.restore_queue(pending);
+                }
+                Ok(())
             })();
             if let Err(error) = validation {
                 let _ = driver.shutdown().await;
@@ -2154,7 +2194,7 @@ impl Session {
             match self.prepare_turn_started_once(
                 turn_id.clone(),
                 Some(pending.message.clone()),
-                Some((pending.attribution.clone(), pending.message.clone())),
+                Some(pending.attribution.clone()),
                 true,
             ) {
                 Ok(prepared) => prepared_turn_started = prepared,
@@ -2485,7 +2525,7 @@ impl Session {
         &mut self,
         turn_id: String,
         native_prompt: Option<String>,
-        resolved_attribution: Option<(MessageAttribution, String)>,
+        resolved_attribution: Option<MessageAttribution>,
         mark_running: bool,
     ) -> Result<Option<PreparedTurnStarted>, String> {
         crate::rc::harness::validate_native_turn_id(&turn_id)
@@ -2495,18 +2535,17 @@ impl Session {
         }
         self.denials.enter(&turn_id);
         self.initial_history.accepted(mark_running);
-        let (attribution, command_prompt) =
-            if let Some((attribution, prompt)) = resolved_attribution {
-                (attribution, Some(prompt))
-            } else if let Some(pending) = self
-                .pending_turn_command
-                .as_ref()
-                .filter(|_| self.driver.correlates_pending_prompt())
-            {
-                (pending.attribution.clone(), Some(pending.message.clone()))
-            } else {
-                (MessageAttribution::default(), None)
-            };
+        let (attribution, command_prompt) = if let Some(attribution) = resolved_attribution {
+            (attribution, None)
+        } else if let Some(pending) = self
+            .pending_turn_command
+            .as_ref()
+            .filter(|_| self.driver.correlates_pending_prompt())
+        {
+            (pending.attribution.clone(), Some(pending.message.clone()))
+        } else {
+            (MessageAttribution::default(), None)
+        };
         let prompt = native_prompt.or(command_prompt);
         let mut registered_ids = vec![];
         let prompt = prompt.map(|p| {
@@ -2550,7 +2589,7 @@ impl Session {
         &mut self,
         turn_id: String,
         native_prompt: Option<String>,
-        resolved_attribution: Option<(MessageAttribution, String)>,
+        resolved_attribution: Option<MessageAttribution>,
         mark_running: bool,
     ) -> Result<bool, String> {
         let Some(prepared) = self.prepare_turn_started_once(
@@ -3156,10 +3195,10 @@ impl Session {
                             let result = self.driver.runtime_command(&name, arguments).await.map(|value|self.redactor.scrub_json(&value).value);
                             reply.finish(result);
                         }
-                        Some(Command::Enqueue { request, reply }) => {
+                        Some(Command::Enqueue { request, attribution, reply }) => {
                             // A colleague's message queues as the owner's does, whatever the
                             // session ran in before.
-                            let result = self.driver.enqueue(request).await;
+                            let result = self.driver.enqueue(request, attribution).await;
                             reply.finish(result);
                         }
                         Some(Command::Model { model, reply }) => {
@@ -3518,6 +3557,20 @@ impl Session {
                 if let Some(confirmation_token) = confirmation_token {
                     self.sync_turn_guard(TurnGuardBarrier::Confirm { confirmation_token })
                         .await;
+                }
+            }
+            HarnessEvent::AttributedTurnStarted {
+                turn_id,
+                attribution,
+            } => {
+                self.held_turn_over(steer_queue::TurnOver::Started(&turn_id), false)
+                    .await;
+                self.follow_rollover().await;
+                if let Err(message) = self
+                    .announce_turn_started_once(turn_id, None, Some(attribution), true)
+                    .await
+                {
+                    self.handle_protocol_invariant(message, None, None).await;
                 }
             }
             HarnessEvent::TurnStarted { turn_id, prompt } => {
