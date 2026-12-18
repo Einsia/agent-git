@@ -426,6 +426,19 @@ pub(crate) fn projects_dir() -> Result<PathBuf> {
     )
 }
 
+pub(crate) fn skill_dir() -> Result<PathBuf> {
+    skill_dir_from(
+        std::env::var_os("CLAUDE_CONFIG_DIR").as_deref(),
+        crate::infra::config::user_home().as_deref(),
+    )
+}
+
+fn skill_dir_from(config: Option<&std::ffi::OsStr>, home: Option<&Path>) -> Result<PathBuf> {
+    Ok(projects_dir_from(config, home)?
+        .with_file_name("skills")
+        .join("agit"))
+}
+
 /// Claude Code registers each live process as `<config>/sessions/<pid>.json`, beside `projects`.
 #[cfg(feature = "rc")]
 pub(crate) fn sessions_dir() -> Result<PathBuf> {
@@ -2853,6 +2866,15 @@ mod tests {
 #[cfg(test)]
 mod config_directory_tests {
     use super::*;
+
+    #[test]
+    fn skill_directory_follows_the_selected_claude_config_root() {
+        let config = Path::new("/runtime/config");
+        assert_eq!(
+            skill_dir_from(Some(config.as_os_str()), Some(Path::new("/home/user"))).unwrap(),
+            config.join("skills/agit")
+        );
+    }
 
     /// **A project directory name is Claude Code's, byte for byte.**
     ///

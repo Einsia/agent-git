@@ -22,6 +22,72 @@ pub fn user_home() -> Option<PathBuf> {
     )
 }
 
+/// Resolve an existing Doubao profile's user Skill directory, or return the platform default so
+/// setup can explain that Doubao must be opened before it can install there.
+pub fn doubao_work_skill_dir() -> Result<PathBuf> {
+    let home = user_home().context("the user home is not set")?;
+    let appdata = std::env::var_os("APPDATA").map(PathBuf::from);
+    let local_appdata = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
+    let xdg_config_home = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from);
+    Ok(doubao_work_skill_dir_for(
+        &home,
+        appdata.as_deref(),
+        local_appdata.as_deref(),
+        xdg_config_home.as_deref(),
+        cfg!(windows),
+        cfg!(target_os = "macos"),
+    ))
+}
+
+fn doubao_work_skill_dir_for(
+    home: &std::path::Path,
+    appdata: Option<&std::path::Path>,
+    local_appdata: Option<&std::path::Path>,
+    xdg_config_home: Option<&std::path::Path>,
+    windows: bool,
+    macos: bool,
+) -> PathBuf {
+    let mut roots = Vec::new();
+    if windows {
+        roots.extend(appdata.map(|path| path.join("Doubao")));
+        roots.extend(local_appdata.map(|path| path.join("Doubao")));
+    } else if macos {
+        roots.push(home.join("Library/Application Support/Doubao"));
+    } else {
+        let config_root = xdg_config_home
+            .map(std::path::Path::to_path_buf)
+            .unwrap_or_else(|| home.join(".config"));
+        roots.push(config_root.join("Doubao"));
+    }
+
+    let mut fallback = roots
+        .first()
+        .cloned()
+        .unwrap_or_else(|| home.join(".config/Doubao"))
+        .join("Default/.doubao/agent_mode/workspace/.user_skills/agit");
+    for root in roots {
+        let default = root.join("Default/.doubao/agent_mode/workspace/.user_skills/agit");
+        if default.parent().is_some_and(std::path::Path::is_dir) {
+            return default;
+        }
+        let Ok(profiles) = std::fs::read_dir(&root) else {
+            continue;
+        };
+        for profile in profiles.flatten() {
+            let directory = profile.path();
+            if !directory.is_dir() {
+                continue;
+            }
+            let skill = directory.join(".doubao/agent_mode/workspace/.user_skills/agit");
+            if skill.parent().is_some_and(std::path::Path::is_dir) {
+                return skill;
+            }
+        }
+        fallback = default;
+    }
+    fallback
+}
+
 fn user_home_from(
     home: Option<&std::ffi::OsStr>,
     profile: Option<&std::ffi::OsStr>,
@@ -602,6 +668,37 @@ pub(crate) fn env_lock() -> std::sync::MutexGuard<'static, ()> {
 mod tests {
 
     use super::*;
+
+    #[test]
+    fn doubao_skill_path_uses_platform_roots_and_existing_profiles() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path();
+        let mac = doubao_work_skill_dir_for(home, None, None, None, false, true);
+        assert_eq!(
+            mac,
+            home.join("Library/Application Support/Doubao/Default/.doubao/agent_mode/workspace/.user_skills/agit")
+        );
+
+        let linux = doubao_work_skill_dir_for(home, None, None, None, false, false);
+        assert_eq!(
+            linux,
+            home.join(".config/Doubao/Default/.doubao/agent_mode/workspace/.user_skills/agit")
+        );
+        let xdg_config = home.join("custom-config");
+        assert_eq!(
+            doubao_work_skill_dir_for(home, None, None, Some(&xdg_config), false, false),
+            xdg_config.join("Doubao/Default/.doubao/agent_mode/workspace/.user_skills/agit")
+        );
+
+        let roaming = home.join("Roaming");
+        let local = home.join("Local");
+        let discovered = local.join("Doubao/WorkProfile/.doubao/agent_mode/workspace/.user_skills");
+        std::fs::create_dir_all(&discovered).unwrap();
+        assert_eq!(
+            doubao_work_skill_dir_for(home, Some(&roaming), Some(&local), None, true, false),
+            discovered.join("agit")
+        );
+    }
 
     #[cfg(unix)]
     #[test]

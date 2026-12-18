@@ -646,7 +646,12 @@ fn dispatch(cmd: Commands, json: bool) -> i32 {
                 action: commands::project::Action::DiagnoseSource { .. }
             })
         );
-    if !metadata_only && !matches!(cmd, Commands::Hooks(_) | Commands::Setup(_)) {
+    if !metadata_only
+        && !matches!(
+            cmd,
+            Commands::Hooks(_) | Commands::Setup(_) | Commands::Skill(_)
+        )
+    {
         commands::setup::refresh_claude_relay();
     }
     agit::telemetry::observe(agit::telemetry::Observation::Stage("dispatch"));
@@ -722,6 +727,7 @@ fn dispatch(cmd: Commands, json: bool) -> i32 {
         Commands::Secrets(a) => commands::secret_vault::run(a),
         Commands::Repair(a) => commands::repair::run(a),
         Commands::Setup(a) => commands::setup::run(a),
+        Commands::Skill(a) => commands::skill::archive(a),
         Commands::Upgrade(a) => commands::upgrade::run(a),
         Commands::Doctor(a) => commands::doctor::run(a),
         Commands::Hooks(a) => commands::hooks::run(a),

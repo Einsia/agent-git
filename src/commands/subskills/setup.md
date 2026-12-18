@@ -17,6 +17,7 @@ agit setup [options]
 |---|---|
 | `--runtime <name>` | Integrate one runtime, e.g. `claude-code`, `codex`, `agy`, `cursor` or `opencode`, installed or not; `all` selects every supported runtime. Plain `agit setup` integrates installed runtimes |
 | `--all` | Integrate every runtime agit supports, installed or not |
+| `--runtime doubao-work` | Install the Skill in an existing Doubao Work profile on the current platform |
 | `--remove-skill` | Remove agit's Skill from `--runtime`'s runtime, or from every runtime, and keep it off; later setups and upgrades leave it out until `agit setup --skill --runtime <runtime>` |
 | `--hooks` | Install or update runtime hooks |
 | `--skill` | Install the progressive-disclosure AgentGit Skill bundle (`SKILL.md`, `VERSION`, and command references) in the selected runtime's native global Skill directory; does not expand the full guide into `AGENTS.md` |
@@ -34,8 +35,16 @@ agit setup --runtime codex --skill --mcp --agents-md
 agit setup --runtime codex --hooks
 agit setup --runtime claude-code --hooks
 agit setup --runtime agy
+agit setup --runtime doubao-work --skill
+agit skill archive "$HOME/Downloads/agit-skill.zip"
 agit setup --completions zsh
 ```
+
+Doubao Work stores user Skills in its application profile. Open Doubao Work once before installing
+so its workspace directory exists. Setup searches the platform application-data roots and
+existing profile directories, and does not create the client profile.
+Claude Desktop imports Skills from a ZIP archive; `agit skill archive <ZIP>` creates an archive
+with the `agit/` directory at its root for manual upload in Claude's Skills settings.
 
 Antigravity CLI (`--runtime agy`) and IDE/2.0 (`--runtime antigravity-ide`)
 have separate Skill directories. Setup for either runtime installs the
@@ -165,6 +174,9 @@ The global target directories are:
 | Antigravity IDE / Antigravity 2.0 | `~/.gemini/config/skills/agit/` |
 | OpenCode | `~/.config/opencode/skills/agit/` |
 | Cursor | `~/.cursor/skills/agit/` |
+
+Claude Code uses `CLAUDE_CONFIG_DIR` when set. OpenCode uses an absolute `XDG_CONFIG_HOME`
+when set, and otherwise uses `~/.config`.
 
 The runtime should load `SKILL.md` first and read only the reference needed for
 the current command or scenario. `--skill` no longer expands the full manual in
