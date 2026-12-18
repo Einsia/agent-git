@@ -8,6 +8,14 @@ its [GitHub Release](https://github.com/Einsia/agent-git/releases), and the
 
 ## [Unreleased]
 
+## [0.2.91] - 2026-12-18
+
+### Fixed
+
+- Remote control now reports I/O errors during relay pairing or the endpoint
+  TLS handshake separately from local worker failures. These errors no longer
+  mark the whole device as refusing new connections.
+
 ## [0.2.90] - 2026-12-18
 
 ### Fixed
