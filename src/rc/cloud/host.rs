@@ -325,6 +325,17 @@ fn enqueue<T>(hub: &str, incoming: &mpsc::Sender<T>, connection: T) -> Result<()
 
 /// The fixed class an offer's rejection is logged under. It names the check that failed, never
 /// an id, a token or a message from the Hub or the operating system.
+// The endpoint handshake runs over the paired transport. Its I/O errors
+// cannot establish a local worker failure, which would mark the entire
+// device as refusing new connections.
+fn offer_failure(phase: &str, error: &anyhow::Error) -> &'static str {
+    match (phase, rejection_reason(error)) {
+        ("endpoint_tls", "local_io") => "endpoint_tls_io",
+        ("relay_pair", "local_io") => "relay_pair_io",
+        (_, reason) => reason,
+    }
+}
+
 fn rejection_reason(error: &anyhow::Error) -> &'static str {
     if let Some(refusal) = error.downcast_ref::<agit_peer::client::Refusal>() {
         return refusal.class();
@@ -497,7 +508,11 @@ async fn run_executor(
                         enqueue(&hub, &incoming, Authenticated { connection, grant, stopped, renewal })?;
                         Ok::<_, anyhow::Error>(())
                     }.await;
-                    if let Err(error) = &accepted { super::state::offer_refused(&hub, rejection_reason(error), chrono::Utc::now().timestamp_millis()); record(&log, "cloud.endpoint_rejected", serde_json::json!({"hub":hub,"link_id":link_id,"source_id":source_id,"phase":phase,"reason":rejection_reason(error),"total_ms":started.elapsed().as_secs_f64()*1000.0})); }
+                    if let Err(error) = &accepted {
+                        let reason = offer_failure(phase, error);
+                        super::state::offer_refused(&hub, reason, chrono::Utc::now().timestamp_millis());
+                        record(&log, "cloud.endpoint_rejected", serde_json::json!({"hub":hub,"link_id":link_id,"source_id":source_id,"phase":phase,"reason":reason,"total_ms":started.elapsed().as_secs_f64()*1000.0}));
+                    }
                 });
             }
             #[allow(unreachable_code)]
@@ -698,6 +713,10 @@ mod presence_tests {
     #[test]
     fn a_rejected_offer_names_the_check_that_refused_it() {
         use agit_peer::client::{HttpFailure, Refusal};
+        let closed = anyhow::Error::new(std::io::Error::from(std::io::ErrorKind::UnexpectedEof));
+        assert_eq!(offer_failure("endpoint_tls", &closed), "endpoint_tls_io");
+        assert_eq!(offer_failure("relay_pair", &closed), "relay_pair_io");
+        assert_eq!(offer_failure("transport", &closed), "local_io");
         let cases: Vec<(anyhow::Error, &str)> = vec![
             (Refusal::StaleCredential.into(), "stale_credential"),
             (Refusal::OtherExecutor.into(), "other_executor"),
