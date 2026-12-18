@@ -108,11 +108,22 @@ pub(super) struct Text {
     pub sent_at: Option<DateTime<Utc>>,
 }
 
-/// The time a harness wrote into its own record: `timestamp` for Claude Code and Codex,
-/// `time_created` in milliseconds for OpenCode.
+/// The time a harness wrote into its own record: RFC 3339 `timestamp` for Claude Code and Codex,
+/// RFC 3339 `created_at` for Antigravity (`antigravity-cli` and `antigravity-ide`, scoped so an
+/// unrelated `created_at` field on another harness's record is never misread), and `time_created`
+/// in milliseconds for OpenCode.
 pub(super) fn sent_at(envelope: &Envelope) -> Option<DateTime<Utc>> {
     let content = &envelope.content;
     if let Some(raw) = content["timestamp"].as_str() {
+        return DateTime::parse_from_rfc3339(raw)
+            .ok()
+            .map(|at| at.with_timezone(&Utc));
+    }
+    if matches!(
+        envelope.source.as_str(),
+        "antigravity-cli" | "antigravity-ide"
+    ) && let Some(raw) = content["created_at"].as_str()
+    {
         return DateTime::parse_from_rfc3339(raw)
             .ok()
             .map(|at| at.with_timezone(&Utc));
