@@ -337,7 +337,37 @@ impl Daemon {
             .map(|session| self.stamped(session.info.clone()))
             .chain(dormant)
             .collect();
-        Ok(serde_json::to_value(SessionListResult { sessions, local }).unwrap())
+        let mut result = serde_json::to_value(SessionListResult { sessions, local }).unwrap();
+        // The bare Codex inbox uses the default home. A copied thread in another
+        // home can have the same UUID and cwd without owning that address.
+        if result["local"]
+            .as_array()
+            .is_some_and(|rows| !rows.is_empty())
+            && let Ok(Some(source)) = crate::rc::runtime_sources::Registry::open()
+                .and_then(|registry| registry.default_for_launch())
+        {
+            let shared: std::collections::HashSet<_> = self
+                .sessions
+                .values()
+                .filter(|live| {
+                    !live.ended
+                        && live.shared_executor
+                        && live.info.workspace_id == caller.workspace_id
+                        && live.info.native_source.as_ref() == Some(&source)
+                })
+                .filter_map(|live| live.runtime_thread_id.as_deref())
+                .collect();
+            for row in result["local"].as_array_mut().unwrap() {
+                if row["runtime"] == "codex"
+                    && row["runtime_session_id"]
+                        .as_str()
+                        .is_some_and(|id| shared.contains(id))
+                {
+                    row["native_source"] = serde_json::json!(source);
+                }
+            }
+        }
+        Ok(result)
     }
 
     /// Adopt a conversation found on this machine into the workspace without launching it.
@@ -1750,6 +1780,7 @@ impl Daemon {
         );
         let confinement = self.confinement_for(&info.workspace_id);
         Ok(PreparedSpawn {
+            hub: self.opts.hub.clone(),
             capture_project: self
                 .opts
                 .local_owner

@@ -3488,6 +3488,169 @@ async fn a_colleague_answers_an_approval_that_reaches_past_the_workspace() {
     }
 }
 
+/// A terminal prompt can overtake queued messages. Only the native user item's
+/// identity on this thread and turn can recover the caller's original message ID.
+#[tokio::test]
+async fn queued_turn_heads_follow_the_native_message_not_submission_order() {
+    use crate::rc::native_queue::{Request, pending_dir, restore_pending};
+    use serde_json::json;
+    let root = tempfile::tempdir().unwrap();
+    let mut request = Request {
+        source: crate::protocol::NativeSourceRef {
+            source_id: "source".into(),
+            generation: 1,
+        },
+        native_id: "thread".into(),
+        workspace_id: "workspace".into(),
+        hub: "https://hub.invalid".into(),
+        account: "member".into(),
+        client_id: String::new(),
+        message: "queued".into(),
+        username: None,
+        receipts: root.path().join("receipts"),
+    };
+    let mut queue = vec![];
+    for by in ["first", "second", "offline"] {
+        request.client_id = uuid::Uuid::new_v4().to_string();
+        let mut claim = request.claim_with_capacity(true).unwrap();
+        claim.receipt.status = "queued".into();
+        claim
+            .bind(
+                &request,
+                MessageAttribution {
+                    by: Some(by.into()),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        queue.push((request.client_id.clone(), claim.receipt.client_id.clone()));
+    }
+    let dir = pending_dir(
+        &request.receipts,
+        &request.hub,
+        "workspace",
+        "source",
+        "thread",
+    )
+    .unwrap();
+    let other = pending_dir(
+        &request.receipts,
+        &request.hub,
+        "workspace",
+        "other",
+        "thread",
+    )
+    .unwrap();
+    let transcript = root.path().join("rollout.jsonl");
+    std::fs::write(
+        &transcript,
+        format!(
+            "{}\n{}\n{}\n",
+            json!({"type":"session_meta","payload":{"id":"thread"}}),
+            json!({"type":"event_msg","payload":{"type":"user_message","client_id":queue[2].1}}),
+            json!({"type":"event_msg","payload":{"type":"task_complete"}}),
+        ),
+    )
+    .unwrap();
+    let restore = |dir: &std::path::Path| restore_pending(dir, &transcript, "thread").unwrap();
+    assert!(restore(&other).is_empty());
+    let pending = restore(&dir);
+    assert!(!pending.contains_key(&queue[2].1));
+    let mut delivered = request.claim_with_capacity(false).unwrap();
+    assert!(!delivered.fresh);
+    assert!(
+        delivered
+            .bind(&request, MessageAttribution::default())
+            .unwrap()
+            .is_none()
+    );
+    drop(delivered);
+    request.client_id = queue[1].0.clone();
+    let mut events = Vec::new();
+    for (turn, client) in [
+        ("local", "unknown"),
+        ("later", &queue[1].1),
+        ("earlier", &queue[0].1),
+    ] {
+        events.push(
+            json!({"method":"turn/started","params":{"threadId":"thread","turn":{"id":turn}}}),
+        );
+        events.push(
+            json!({"method":"item/started","params":{"threadId":"thread","turnId":turn,
+            "item":{"type":"userMessage","clientId":client,"id":client}}}),
+        );
+        events.push(
+            json!({"method":"turn/completed","params":{"threadId":"thread","turn":{"id":turn}}}),
+        );
+    }
+    events.push(json!({"id":1,"result":{"turn":{"id":"direct"}}}));
+    let mut driver =
+        crate::rc::harness::codex::CodexDriver::test_responder(Some("thread"), &events);
+    driver.restore_queue(pending);
+    {
+        let mut retry = request.claim_with_capacity(false).unwrap();
+        assert!(!retry.fresh);
+        driver
+            .bind_queue_claim(&request, &mut retry, MessageAttribution::default())
+            .unwrap();
+    }
+    let (mut session, mut out, _notes) = harness_test_session_with_channels(
+        AnyDriver::Codex(Box::new(driver)),
+        "codex",
+        SessionStatus::Idle,
+    );
+    session
+        .begin_turn_start(PendingTurnCommand {
+            message: "direct".into(),
+            attribution: MessageAttribution {
+                by: Some("direct".into()),
+                client_msg_id: Some("ordinary".into()),
+                ..Default::default()
+            },
+            reply: None,
+            initial: false,
+            guard_attempt: None,
+        })
+        .await;
+    for (turn, client, by) in [
+        ("local", None, None),
+        ("later", Some(queue[1].0.as_str()), Some("second")),
+        ("earlier", Some(queue[0].0.as_str()), Some("first")),
+        ("direct", Some("ordinary"), Some("direct")),
+    ] {
+        let event = session.driver.next_event().await.unwrap();
+        session.on_harness_event(event).await;
+        let heads: Vec<_> = std::iter::from_fn(|| out.try_recv().ok())
+            .filter(|frame| frame.method() == method::TURN_STARTED)
+            .map(|frame| frame.params.unwrap())
+            .collect();
+        assert_eq!(heads.len(), 1);
+        assert_eq!(heads[0]["turn_id"], turn);
+        assert_eq!(heads[0]["client_msg_id"], json!(client));
+        assert_eq!(heads[0]["by"], json!(by));
+        if turn == "direct" {
+            break;
+        }
+        assert!(matches!(
+            session.driver.next_event().await,
+            Some(HarnessEvent::ItemStarted { .. })
+        ));
+        assert!(matches!(
+            session.driver.next_event().await,
+            Some(HarnessEvent::TurnCompleted { .. })
+        ));
+    }
+    assert!(restore(&dir).is_empty());
+    let mut retry = request.claim_with_capacity(false).unwrap();
+    assert!(
+        retry
+            .bind(&request, MessageAttribution::default())
+            .unwrap()
+            .is_none()
+    );
+    session.driver.shutdown().await.unwrap();
+}
+
 /// A colleague's message queues into a session that once ran without permission checks as the
 /// owner's would: the session doesn't refuse it for that. Here the runtime offers no shared queue,
 /// so what comes back is the runtime's own answer. A session that kept such work for the owner
@@ -3506,6 +3669,7 @@ async fn a_colleague_queues_into_a_session_that_ran_without_checks() {
     let (commands, mut command_rx) = mpsc::channel(1);
     commands
         .send(Command::Enqueue {
+            attribution: MessageAttribution::default(),
             request: crate::rc::native_queue::Request {
                 source: crate::protocol::NativeSourceRef {
                     source_id: "source".into(),

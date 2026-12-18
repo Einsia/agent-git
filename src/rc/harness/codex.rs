@@ -140,6 +140,7 @@ struct PendingApproval {
 #[derive(Debug)]
 struct PendingTurnStart {
     request_id: i64,
+    prompt_id: Option<String>,
     staged_mode: Option<PermissionMode>,
     guard_attempt: Option<TurnGuardAttempt>,
     deadline: tokio::time::Instant,
@@ -314,6 +315,8 @@ pub struct CodexDriver {
     source: Option<crate::rc::native_codex::Source>,
     thread_id: Option<String>,
     current_turn: Option<String>,
+    queued_attribution: crate::rc::native_queue::Pending,
+    queued_head: Option<HarnessEvent>,
     /// Our own JSON-RPC id counter for client→server requests.
     next_id: Option<i64>,
     /// The next native user message carries this machine-issued correlation identity.
@@ -462,6 +465,8 @@ impl CodexDriver {
             source,
             thread_id: None,
             current_turn: None,
+            queued_attribution: Default::default(),
+            queued_head: None,
             next_id: Some(1),
             next_prompt_id: None,
             pending_approvals: Default::default(),
@@ -676,7 +681,7 @@ impl CodexDriver {
         if let Some(effort) = effort {
             params["effort"] = json!(effort);
         }
-        if let Some(prompt_id) = prompt_id {
+        if let Some(prompt_id) = &prompt_id {
             params["clientUserMessageId"] = json!(prompt_id);
         }
         params
@@ -710,6 +715,7 @@ impl CodexDriver {
         }
         self.pending_turn_start = Some(PendingTurnStart {
             request_id: id,
+            prompt_id,
             staged_mode,
             guard_attempt,
             deadline: tokio::time::Instant::now() + TURN_START_RESPONSE_TIMEOUT,
@@ -777,6 +783,8 @@ impl CodexDriver {
 
         if let Some(pending) = self.pending_turn_start.as_mut()
             && pending.observed_turn_id.is_none()
+            && self.current_turn.is_none()
+            && self.queued_attribution.is_empty()
         {
             pending.observed_turn_id = Some(turn_id.to_string());
         }
@@ -809,7 +817,7 @@ impl CodexDriver {
         Ok(PermissionApply::NextTurn)
     }
 
-    pub(super) fn shared_executor(&self) -> bool {
+    pub(crate) fn shared_executor(&self) -> bool {
         self.proc.shared()
     }
     pub(super) fn started_process(&self) -> bool {
@@ -1457,9 +1465,11 @@ impl CodexDriver {
                 Line::Fatal(message) => return Some(self.turn_identity_invariant(message)),
                 Line::Json(v) => v,
             };
-            match self.classify(v).await {
-                Some(ev) => return Some(ev),
-                None => continue,
+            let Some(event) = self.classify(v).await else {
+                continue;
+            };
+            if let Some(event) = self.order_queue_head(event) {
+                return Some(event);
             }
         }
     }
@@ -1855,7 +1865,9 @@ impl CodexDriver {
                     return Some(self.turn_identity_invariant(message));
                 }
 
-                if let Some(pending) = self.pending_turn_start.as_mut() {
+                if let Some(pending) = self.pending_turn_start.as_mut()
+                    && (self.current_turn.is_none() || pending.observed_turn_id.is_some())
+                {
                     if pending.observed_turn_id.is_none() {
                         pending.observed_turn_id = Some(id.clone());
                     }
@@ -1887,6 +1899,14 @@ impl CodexDriver {
                 let item = params.get("item")?;
                 let id = item.get("id").and_then(|x| x.as_str())?.to_string();
                 let (kind, tool) = item_kind(item);
+                if let Some(event) = self.attribute_queue_head(&params, item) {
+                    self.control_events.push_back(HarnessEvent::ItemStarted {
+                        item_id: id,
+                        kind,
+                        tool,
+                    });
+                    return Some(event);
+                }
                 Some(HarnessEvent::ItemStarted {
                     item_id: id,
                     kind,
@@ -2100,6 +2120,8 @@ impl CodexDriver {
             control_events: Default::default(),
             thread_id: thread_id.map(String::from),
             current_turn: None,
+            queued_attribution: Default::default(),
+            queued_head: None,
             next_id: Some(1),
             next_prompt_id: None,
             pending_approvals: Default::default(),
@@ -2547,6 +2569,8 @@ mod tests {
             control_events: Default::default(),
             thread_id: None,
             current_turn: None,
+            queued_attribution: Default::default(),
+            queued_head: None,
             next_id: Some(1),
             next_prompt_id: None,
             pending_approvals: Default::default(),
@@ -3996,6 +4020,7 @@ mod tests {
                 driver.outcome_after_turn_response_loss(
                     PendingTurnStart {
                         request_id,
+                        prompt_id: None,
                         staged_mode: Some(PermissionMode::Plan),
                         guard_attempt: Some(TurnGuardAttempt {
                             token,
@@ -4095,6 +4120,7 @@ mod tests {
             .outcome_after_turn_response_loss(
                 PendingTurnStart {
                     request_id: 1,
+                    prompt_id: None,
                     staged_mode: Some(PermissionMode::Bypass),
                     guard_attempt: Some(TurnGuardAttempt {
                         token: "guard".into(),
@@ -4695,6 +4721,7 @@ mod tests {
         driver.set_test_thread_id("thread-1");
         driver.pending_turn_start = Some(PendingTurnStart {
             request_id: 7,
+            prompt_id: None,
             staged_mode: None,
             guard_attempt: None,
             deadline: tokio::time::Instant::now() + TURN_START_RESPONSE_TIMEOUT,

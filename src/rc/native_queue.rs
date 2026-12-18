@@ -1,5 +1,6 @@
 //! Durable operation claims prevent retries from adding the same native work twice.
 
+use super::supervisor::MessageAttribution;
 use anyhow::{Context, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -24,6 +25,8 @@ pub struct Request {
 
 #[derive(Serialize, Deserialize)]
 pub(crate) struct Receipt {
+    #[serde(default)]
+    attribution: Option<MessageAttribution>,
     pub digest: String,
     pub client_id: String,
     pub status: String,
@@ -48,6 +51,133 @@ pub(crate) struct Claim {
     pub fresh: bool,
 }
 
+pub(crate) const MAX_PENDING: usize = 1024;
+
+pub(crate) fn pending_dir(
+    root: &std::path::Path,
+    hub: &str,
+    workspace: &str,
+    source: &str,
+    thread: &str,
+) -> crate::Result<PathBuf> {
+    let scope = serde_json::to_vec(&(hub, workspace, source, thread))?;
+    Ok(root.join(format!("pending-{}", hex::encode(Sha256::digest(scope)))))
+}
+
+pub(crate) type Pending = std::collections::HashMap<String, (MessageAttribution, PathBuf)>;
+
+pub(crate) fn restore_pending(
+    dir: &std::path::Path,
+    transcript: &std::path::Path,
+    native: &str,
+) -> crate::Result<Pending> {
+    let mut pending = Pending::new();
+    let mut start = u64::MAX;
+    if !dir.try_exists()? {
+        return Ok(pending);
+    }
+    ensure!(
+        std::fs::symlink_metadata(dir)?.is_dir(),
+        "invalid pending queue directory"
+    );
+    let root = dir
+        .parent()
+        .context("pending queue has no receipt directory")?;
+    for entry in std::fs::read_dir(dir)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let Some(key) = name.to_str().and_then(|s| s.strip_suffix(".json")) else {
+            continue;
+        };
+        ensure!(
+            key.len() == 64 && key.bytes().all(|c| c.is_ascii_hexdigit()),
+            "invalid pending queue key"
+        );
+        let receipt = Receipt::read(&root.join(name))?;
+        if matches!(receipt.status.as_str(), "unknown" | "queued") {
+            let offset = if receipt.log_path.as_deref() == Some(transcript) {
+                receipt.log_cursor
+            } else {
+                0
+            };
+            start = start.min(offset);
+            let attribution = receipt
+                .attribution
+                .context("pending queue receipt lacks attribution")?;
+            ensure!(
+                attribution.native_prompt_id.as_ref() == Some(&receipt.client_id),
+                "pending queue identity mismatch"
+            );
+            pending.insert(receipt.client_id, (attribution, entry.path()));
+        }
+    }
+    if !pending.is_empty() {
+        retire_executed(&mut pending, transcript, native, start)?;
+    }
+    ensure!(
+        pending.len() <= MAX_PENDING,
+        "too many pending queue receipts"
+    );
+    Ok(pending)
+}
+
+// The native server can consume work without an attached driver. Only an exact
+// user-message UUID in this thread proves delivery; queue absence does not.
+fn retire_executed(
+    pending: &mut Pending,
+    path: &std::path::Path,
+    native: &str,
+    start: u64,
+) -> crate::Result<()> {
+    use std::io::{BufRead, Seek, SeekFrom};
+    let mut file = super::native_inbox::open_regular(path)?;
+    super::native_inbox::verify_open_transcript(&mut file, native)?;
+    let end = file.metadata()?.len();
+    let start = if start <= end { start } else { 0 };
+    file.seek(SeekFrom::Start(start))?;
+    let mut reader = std::io::BufReader::new(file.take(end - start));
+    let mut line = Vec::new();
+    while !pending.is_empty() {
+        line.clear();
+        if (&mut reader)
+            .take(128 * 1024)
+            .read_until(b'\n', &mut line)?
+            == 0
+        {
+            break;
+        }
+        if !line.ends_with(b"\n") {
+            reader.skip_until(b'\n')?;
+            continue;
+        }
+        if memchr::memmem::find(&line, b"client_id").is_some()
+            && let Ok(record) = serde_json::from_slice::<Value>(&line)
+            && record["type"] == "event_msg"
+            && record["payload"]["type"] == "user_message"
+            && let Some(id) = record["payload"]["client_id"].as_str()
+            && let Some((_, marker)) = pending.remove(id)
+        {
+            std::fs::remove_file(marker)?;
+        }
+    }
+    Ok(())
+}
+
+impl Receipt {
+    fn read(path: &std::path::Path) -> crate::Result<Self> {
+        let file = super::native_inbox::open_regular(path)?;
+        let mut bytes = Vec::new();
+        file.take(4097).read_to_end(&mut bytes)?;
+        ensure!(bytes.len() <= 4096, "queue receipt exceeds its size limit");
+        let receipt: Self = serde_json::from_slice(&bytes)?;
+        ensure!(
+            super::native_inbox::valid_id(&receipt.client_id),
+            "invalid native queue correlation id"
+        );
+        Ok(receipt)
+    }
+}
+
 struct ClaimLock(File);
 
 impl Drop for ClaimLock {
@@ -59,7 +189,12 @@ impl Drop for ClaimLock {
 }
 
 impl Request {
-    pub(crate) fn claim(&self) -> crate::Result<Claim> {
+    #[cfg(test)]
+    fn claim(&self) -> crate::Result<Claim> {
+        self.claim_with_capacity(true)
+    }
+
+    pub(crate) fn claim_with_capacity(&self, capacity: bool) -> crate::Result<Claim> {
         ensure!(
             crate::rc::native_inbox::valid_id(&self.client_id),
             "a client message UUID is required"
@@ -114,7 +249,12 @@ impl Request {
         let path = self.receipts.join(format!("{key}.json"));
         let fresh = !path.try_exists()?;
         let receipt = if fresh {
+            ensure!(
+                capacity,
+                "too many native queue messages are awaiting their turn"
+            );
             Receipt {
+                attribution: None,
                 digest,
                 client_id: uuid::Uuid::new_v4().to_string(),
                 status: "unknown".into(),
@@ -127,29 +267,10 @@ impl Request {
                 log_skip: false,
             }
         } else {
-            let mut options = std::fs::OpenOptions::new();
-            options.read(true);
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::OpenOptionsExt;
-                options.custom_flags(libc::O_NOFOLLOW);
-            }
-            let file = options.open(&path)?;
-            ensure!(
-                file.metadata()?.is_file(),
-                "queue receipt is not a regular file"
-            );
-            let mut bytes = Vec::new();
-            file.take(4097).read_to_end(&mut bytes)?;
-            ensure!(bytes.len() <= 4096, "queue receipt exceeds its size limit");
-            let receipt: Receipt = serde_json::from_slice(&bytes)?;
+            let receipt = Receipt::read(&path)?;
             ensure!(
                 receipt.digest == digest,
                 "client message id already belongs to different content"
-            );
-            ensure!(
-                crate::rc::native_inbox::valid_id(&receipt.client_id),
-                "invalid native queue correlation id"
             );
             receipt
         };
@@ -171,6 +292,43 @@ impl Request {
 }
 
 impl Claim {
+    // Only pending claims are indexed. Removing a marker consumes attribution without
+    // removing the receipt that prevents a duplicate native submission.
+    pub(crate) fn bind(
+        &mut self,
+        request: &Request,
+        mut attribution: MessageAttribution,
+    ) -> crate::Result<Option<(MessageAttribution, PathBuf)>> {
+        let dir = pending_dir(
+            &request.receipts,
+            &request.hub,
+            &request.workspace_id,
+            &request.source.source_id,
+            &request.native_id,
+        )?;
+        let marker = dir.join(self.path.file_name().context("queue receipt has no key")?);
+        if !matches!(self.receipt.status.as_str(), "unknown" | "queued") {
+            let _ = std::fs::remove_file(marker);
+            return Ok(None);
+        }
+        if let Some(saved) = &self.receipt.attribution {
+            return Ok(marker.try_exists()?.then(|| (saved.clone(), marker)));
+        }
+        attribution.native_prompt_id = Some(self.receipt.client_id.clone());
+        attribution.client_msg_id = Some(request.client_id.clone());
+        self.receipt.attribution = Some(attribution.clone());
+        self.save()?;
+        crate::infra::config::create_state_dir(&dir)?;
+        ensure!(
+            std::fs::symlink_metadata(&dir)?.is_dir(),
+            "invalid pending queue directory"
+        );
+        File::create_new(&marker)?.sync_all()?;
+        #[cfg(unix)]
+        File::open(&dir)?.sync_all()?;
+        Ok(Some((attribution, marker)))
+    }
+
     pub fn save(&self) -> crate::Result<()> {
         let parent = self
             .path

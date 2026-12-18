@@ -215,6 +215,11 @@ impl Daemon {
                     SessionRpcOperation::Value {
                         tx: d.tx,
                         command: Command::Enqueue {
+                            attribution: MessageAttribution::from_caller(
+                                &caller,
+                                None,
+                                Some(request.client_msg_id.clone()),
+                            ),
                             request: crate::rc::native_queue::Request {
                                 source,
                                 native_id,
