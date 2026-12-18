@@ -8,6 +8,13 @@ its [GitHub Release](https://github.com/Einsia/agent-git/releases), and the
 
 ## [Unreleased]
 
+## [0.2.89] - 2026-12-18
+
+### Fixed
+
+- Queued native turns now stay correlated with their original client messages,
+  so remote-control updates are delivered to the requesting conversation.
+
 ## [0.2.88] - 2026-12-17
 
 ### Fixed
