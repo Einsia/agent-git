@@ -8,6 +8,21 @@ its [GitHub Release](https://github.com/Einsia/agent-git/releases), and the
 
 ## [Unreleased]
 
+## [0.2.92] - 2026-12-18
+
+### Added
+
+- `agit setup --skill` can now install the AgentGit Skill for Trae, Trae CN
+  and existing Doubao Work profiles. Use `--runtime trae`, `--runtime trae-cn`
+  or `--runtime doubao-work` to target one of them.
+- For Claude Desktop, run `agit skill archive agit-skill.zip` and import the
+  ZIP in Claude's Skills settings.
+
+### Fixed
+
+- Skill installation now respects `CLAUDE_CONFIG_DIR` for Claude Code and
+  an absolute `XDG_CONFIG_HOME` for OpenCode.
+
 ## [0.2.91] - 2026-12-18
 
 ### Fixed
