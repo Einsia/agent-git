@@ -8,6 +8,14 @@ its [GitHub Release](https://github.com/Einsia/agent-git/releases), and the
 
 ## [Unreleased]
 
+## [0.2.93] - 2026-12-19
+
+### Fixed
+
+- When a SQLite lock briefly blocks privacy checks on session metadata,
+  agit now retries so a new session can finish its first save and upload.
+  If the checks still fail, agit leaves the metadata uncommitted.
+
 ## [0.2.92] - 2026-12-18
 
 ### Added
