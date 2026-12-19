@@ -8,6 +8,14 @@ its [GitHub Release](https://github.com/Einsia/agent-git/releases), and the
 
 ## [Unreleased]
 
+## [0.2.94] - 2026-12-19
+
+### Added
+
+- With a compatible Hub, remote control can now recover receipts for session
+  input and queued messages without resending the prompt. A queue receipt
+  confirms that the message was queued, not that a turn has started.
+
 ## [0.2.93] - 2026-12-19
 
 ### Fixed
