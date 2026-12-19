@@ -202,6 +202,9 @@ pub fn authorize(
         | "session.enqueue"
         | "session.enqueue.keep"
         | "turn.start"
+        | "session.enqueueReceipt"
+        | "session.inputReceipt"
+        | "session.ownerInputReceipt"
         | "turn.steer"
         | "turn.interrupt"
         | "session.stop"
@@ -222,6 +225,7 @@ pub fn authorize(
                     | "session.history"
                     | "fs.readSessionImage"
                     | "session.enqueue"
+                    | "session.enqueueReceipt"
             ) {
                 resources.resolve_catalog(&id).map_err(|_| {
                     RpcError::new(
@@ -268,8 +272,11 @@ pub fn authorize(
                             | "session.commands"
                             | "session.command"
                             | "session.enqueue"
+                            | "session.enqueueReceipt"
                             | "session.enqueue.keep"
                             | "turn.start"
+                            | "session.inputReceipt"
+                            | "session.ownerInputReceipt"
                             | "turn.steer"
                             | "session.setModel"
                             | "session.setPermissionMode"
@@ -294,6 +301,7 @@ pub fn authorize(
                         | "session.history"
                         | "fs.readSessionImage"
                         | "session.enqueue"
+                        | "session.enqueueReceipt"
                 ) && !managed_operation
                     && !watch_read
                 {
@@ -325,6 +333,12 @@ pub fn authorize(
                     ErrorCode::SessionNotFound,
                     "refresh the source-qualified session catalog",
                 ));
+            }
+            if method == "session.enqueueReceipt" {
+                // Client-provided physical coordinates must never select a journal.
+                params["source_id"] =
+                    serde_json::json!(session.source.as_ref().map(|s| &s.source_id));
+                params["native_session_id"] = serde_json::json!(session.native_id);
             }
             let need = if matches!(method.as_str(), "session.command" | "session.close") {
                 Need::Admin

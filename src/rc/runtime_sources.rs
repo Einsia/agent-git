@@ -189,12 +189,7 @@ pub struct Registry {
 
 impl Registry {
     pub fn open() -> crate::Result<Self> {
-        #[cfg(test)]
-        let home = super::test_agit_home_override()
-            .map(Ok)
-            .unwrap_or_else(crate::infra::config::agit_home)?;
-        #[cfg(not(test))]
-        let home = crate::infra::config::agit_home()?;
+        let home = super::state_home()?;
         Self::at(home.join("runtime-sources"))
     }
 

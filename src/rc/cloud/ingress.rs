@@ -553,6 +553,43 @@ impl Client {
         }
         let effective =
             delegation::policy(self.controller.as_ref(), policy, resources, &self.principal);
+        if frame.method() == "session.enqueueReceipt"
+            && !(self.controller.is_some()
+                && self
+                    .grant
+                    .as_ref()
+                    .and_then(|g| g.session_controller.as_ref())
+                    .is_some_and(|c| {
+                        frame
+                            .params
+                            .as_ref()
+                            .is_some_and(|p| p["session_id"] == c.session_id)
+                    }))
+        {
+            return Err(Rejection::Reply(RpcError::new(
+                crate::protocol::ErrorCode::Forbidden,
+                "queue receipt requires the current session controller",
+            )));
+        }
+        // Only an owner-authenticated session controller acting for the owner
+        // can inspect that owner's separate personal connection journal.
+        if frame.method() == "session.ownerInputReceipt"
+            && !(self.controller.is_some()
+                && self.grant.as_ref().is_some_and(|grant| {
+                    grant.session_controller.is_some()
+                        && grant.target.owner == self.principal
+                        && grant.source.owner == self.principal
+                })
+                && frame
+                    .params
+                    .as_ref()
+                    .is_some_and(|p| p["controller_actor"] == serde_json::json!(self.principal)))
+        {
+            return Err(Rejection::Reply(RpcError::new(
+                crate::protocol::ErrorCode::Forbidden,
+                "owner receipt requires the owner's session controller",
+            )));
+        }
         let (mut frame, permit) = access::authorize(frame, &self.principal, &effective, resources)
             .map_err(Rejection::Reply)?;
         if let Some(controller) = &self.controller {
@@ -725,7 +762,7 @@ impl Client {
     }
 
     pub fn receipt_key(&self, key: String, frame: &Frame) -> String {
-        if self.controller.is_some() {
+        if self.controller.is_some() && frame.method() != "session.ownerInputReceipt" {
             serde_json::json!([
                 "session-controller",
                 self.principal.issuer,
@@ -743,10 +780,62 @@ impl Client {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use agit_peer::access::{Access, Resource, Rule};
     use serde_json::json;
+
+    pub(crate) fn controller_fixture() -> (Registry, agit_peer::cloud::ConnectionGrant) {
+        use agit_peer::cloud::{ConnectionGrant, Device, SessionController};
+        let policy = Policy::new(
+            1,
+            vec![Rule {
+                principal: principal(),
+                resource: Resource::Session("native".into()),
+                access: Access::Control,
+            }],
+        )
+        .unwrap();
+        let registry = Registry::fixed(policy);
+        registry.state.write().unwrap().resources.observe(
+            "session.list",
+            &json!({"sessions":[{
+                "session_id":"logical", "runtime_session_id":"native", "runtime":"codex",
+                "workspace_id":"local-owner", "cwd":"/trusted"
+            }]}),
+        );
+        let device = Device {
+            id: "executor".into(),
+            owner: principal(),
+            machine_id: "machine".into(),
+            display_name: "Fixture".into(),
+            credential_epoch: 1,
+            certificate: agit_peer::Identity::generate()
+                .unwrap()
+                .certificate()
+                .clone(),
+        };
+        let now = chrono::Utc::now().timestamp_millis();
+        let grant = ConnectionGrant {
+            id: "grant".into(),
+            caller: principal(),
+            source: Device {
+                id: "controller".into(),
+                ..device.clone()
+            },
+            target: device,
+            expires_at_ms: now + 60_000,
+            project_controller: None,
+            session_controller: Some(SessionController {
+                session_id: "native".into(),
+                runtime: "codex".into(),
+                generation: 1,
+                access: Access::Control,
+                delivery_only: false,
+            }),
+        };
+        (registry, grant)
+    }
 
     /// Only an admitted current controller can provide authority for a publication receipt.
     #[test]
@@ -758,56 +847,8 @@ mod tests {
                 .build()
                 .unwrap();
             runtime.block_on(async {
-                use agit_peer::cloud::{ConnectionGrant, Device, SessionController};
-                let policy = || {
-                    Policy::new(
-                        1,
-                        vec![Rule {
-                            principal: principal(),
-                            resource: Resource::Session("native".into()),
-                            access: Access::Control,
-                        }],
-                    )
-                    .unwrap()
-                };
-                let registry = Registry::fixed(policy());
-                registry.state.write().unwrap().resources.observe(
-                    "session.list",
-                    &json!({"sessions":[{
-                        "session_id":"logical", "runtime_session_id":"native", "runtime":"codex",
-                        "workspace_id":"local-owner", "cwd":"/trusted"
-                    }]}),
-                );
-                let device = Device {
-                    id: "executor".into(),
-                    owner: principal(),
-                    machine_id: "machine".into(),
-                    display_name: "Fixture".into(),
-                    credential_epoch: 1,
-                    certificate: agit_peer::Identity::generate()
-                        .unwrap()
-                        .certificate()
-                        .clone(),
-                };
+                let (registry, mut grant) = controller_fixture();
                 let now = chrono::Utc::now().timestamp_millis();
-                let mut grant = ConnectionGrant {
-                    id: "grant".into(),
-                    caller: principal(),
-                    source: Device {
-                        id: "controller".into(),
-                        ..device.clone()
-                    },
-                    target: device,
-                    expires_at_ms: now + 60_000,
-                    project_controller: None,
-                    session_controller: Some(SessionController {
-                        session_id: "native".into(),
-                        runtime: "codex".into(),
-                        generation: 1,
-                        access: Access::Control,
-                        delivery_only: false,
-                    }),
-                };
                 let request = || {
                     Frame::request(
                         crate::protocol::method::SESSION_PUBLICATION_DELIVER,
@@ -838,9 +879,9 @@ mod tests {
                     frame.authority.publication_grant().unwrap().expires_at_ms,
                     now + 120_000
                 );
-                registry.state.write().unwrap().policy = Policy::default();
+                let policy = std::mem::take(&mut registry.state.write().unwrap().policy);
                 assert!(frame.authority.publication_grant().is_err());
-                registry.state.write().unwrap().policy = policy();
+                registry.state.write().unwrap().policy = policy;
                 grant.id = "replacement".into();
                 grant.session_controller.as_mut().unwrap().generation += 1;
                 let replacement = registry.admitted(grant).await.unwrap();

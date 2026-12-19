@@ -6,6 +6,9 @@ use std::path::PathBuf;
 pub const BUILD_ID: &str = env!("AGIT_BUILD_ID");
 pub const RPC_FEATURES: &[&str] = &[
     "peer-control-v1",
+    "input-receipt-v1",
+    "owner-input-receipt-v1",
+    "enqueue-receipt-v1",
     "terminal-open-idempotency-v1",
     "terminal-input-idempotency-v1",
     "history-v2",

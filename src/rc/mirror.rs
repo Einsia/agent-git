@@ -80,6 +80,35 @@ impl Mirror {
         self.verified.get(workspace_id)?.get(project_id).cloned()
     }
 
+    /// Recheck an inferred upload destination. The catalog records a canonical
+    /// cwd. Replacing the path with a symlink must not move a conversation, even
+    /// if both targets are inside the same project. Decide the nearest binding
+    /// before applying a controller's narrower view of that workspace.
+    pub(in crate::rc) fn capture_root(
+        &self,
+        workspace: &str,
+        project: &str,
+        cwd: &Path,
+    ) -> Option<PathBuf> {
+        let projects = self.verified.get(workspace)?;
+        let root = projects.get(project)?;
+        if !cwd.starts_with(root)
+            || projects.iter().any(|(id, other)| {
+                id != project && other.starts_with(root) && cwd.starts_with(other)
+            })
+        {
+            return None;
+        }
+        let stored = self.workspaces.get(workspace)?.get(project)?;
+        if std::fs::canonicalize(stored).ok()? != *root
+            || std::fs::canonicalize(cwd).ok()? != cwd
+            || !cwd.is_dir()
+        {
+            return None;
+        }
+        Some(root.clone())
+    }
+
     /// The allowlist for one workspace: every bound project root.
     pub fn roots(&self, workspace_id: &str) -> CanonicalRoots {
         CanonicalRoots::from_verified(
@@ -192,6 +221,48 @@ mod tests {
         );
     }
 
+    #[test]
+    fn capture_uses_only_the_current_unambiguous_innermost_binding() {
+        let tmp = tempfile::tempdir().unwrap();
+        let outer = tmp.path().join("outer");
+        let inner = outer.join("inner");
+        let cwd = inner.join("src");
+        std::fs::create_dir_all(&cwd).unwrap();
+        let cwd = std::fs::canonicalize(cwd).unwrap();
+        let mut mirror = Mirror::default();
+        let outer = mirror.bind("ws", "parent", &outer).unwrap();
+        assert_eq!(mirror.capture_root("ws", "parent", &cwd), Some(outer));
+        let inner = mirror.bind("ws", "child", &inner).unwrap();
+        assert!(mirror.capture_root("ws", "parent", &cwd).is_none());
+        assert_eq!(
+            mirror.capture_root("ws", "child", &cwd),
+            Some(inner.clone())
+        );
+        mirror.bind("ws", "duplicate", &inner).unwrap();
+        assert!(mirror.capture_root("ws", "child", &cwd).is_none());
+        mirror.unbind("ws", "duplicate");
+        assert_eq!(mirror.capture_root("ws", "child", &cwd), Some(inner));
+        std::fs::remove_dir(&cwd).unwrap();
+        assert!(mirror.capture_root("ws", "child", &cwd).is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn capture_rechecks_the_session_directory_after_a_symlink_swap() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut mirror = Mirror::default();
+        let project = tmp.path().join("project");
+        std::fs::create_dir(&project).unwrap();
+        let root = mirror.bind("ws", "id", &project).unwrap();
+        let cwd = root.join("src");
+        let other = root.join("other");
+        std::fs::create_dir(&cwd).unwrap();
+        assert!(mirror.capture_root("ws", "id", &cwd).is_some());
+        std::fs::rename(&cwd, &other).unwrap();
+        std::os::unix::fs::symlink(&other, &cwd).unwrap();
+        assert!(mirror.capture_root("ws", "id", &cwd).is_none());
+    }
+
     #[cfg(unix)]
     #[test]
     fn stored_bindings_are_verified_without_trusting_path_spelling() {
@@ -230,5 +301,10 @@ mod tests {
         std::os::unix::fs::symlink(&outside, &alias).unwrap();
         assert_eq!(mirror.roots("ws"), cached);
         assert_eq!(mirror.project_path("ws", "valid"), cached.first().cloned());
+        assert!(
+            mirror
+                .capture_root("ws", "valid", cached.first().unwrap())
+                .is_none()
+        );
     }
 }

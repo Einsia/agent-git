@@ -389,7 +389,11 @@ async fn collect(
                 && state.settlement.borrow().local_owner
                 && state
                     .mirror
-                    .project_path(&entry.workspace_id, &project.0)
+                    .capture_root(
+                        &entry.workspace_id,
+                        &project.0,
+                        std::path::Path::new(&entry.cwd)
+                    )
                     .as_ref()
                     == Some(&project.1),
             "Observed project binding changed during capture"
@@ -698,11 +702,11 @@ impl Daemon {
         }
         let entry = self.roster.get(logical)?.clone();
         let project_id = entry.project_id.as_ref()?;
-        let project = self.mirror.project_path(&entry.workspace_id, project_id)?;
         let cwd = PathBuf::from(&entry.cwd);
-        if !cwd.starts_with(&project)
-            || !capture_allowed(&entry.runtime, &project, &cwd, &entry.thread_id)
-        {
+        let project = self
+            .mirror
+            .capture_root(&entry.workspace_id, project_id, &cwd)?;
+        if !capture_allowed(&entry.runtime, &project, &cwd, &entry.thread_id) {
             return None;
         }
         let conflicts = |runtime: &str,
@@ -774,14 +778,10 @@ impl Daemon {
         let Some(project) = &info.project_id else {
             return Ok(None);
         };
-        let root = self
-            .mirror
-            .project_path(&info.workspace_id, project)
-            .context("Observed project is no longer bound")?;
-        ensure!(
-            cwd.starts_with(&root),
-            "Observed session is outside its project"
-        );
+        let Some(root) = self.mirror.capture_root(&info.workspace_id, project, cwd) else {
+            // A watch remains readable even when it cannot safely imply an upload.
+            return Ok(None);
+        };
         let native = info
             .runtime_session_id
             .as_deref()
