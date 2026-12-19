@@ -52,6 +52,8 @@ pub struct Args {
 enum Action {
     /// Read Hub catalog data using this device's existing Agit credentials.
     Catalog,
+    /// Access team projects through a fixed, authenticated Hub operation.
+    TeamProject,
     /// Start the independent local owner daemon.
     Start {
         #[arg(long)]
@@ -103,14 +105,20 @@ enum Action {
 pub fn run(args: Args) -> crate::commands::CmdResult {
     super::select_local_authority();
     match args.action {
-        Action::Catalog => {
+        operation @ (Action::Catalog | Action::TeamProject) => {
             use std::io::Read;
             let mut input = String::new();
             std::io::stdin().take(65537).read_to_string(&mut input)?;
-            ensure!(input.len() <= 65536, "Catalog request is too large");
-            let request = serde_json::from_str(&input)?;
+            ensure!(input.len() <= 65536, "Hub request is too large");
             let client = crate::hub::Client::from_env();
-            let result = match client.catalog_read(request) {
+            let result = if matches!(operation, Action::Catalog) {
+                let request = serde_json::from_str(&input)?;
+                client.catalog_read(request)
+            } else {
+                let request = serde_json::from_str(&input)?;
+                client.team_project(request)
+            };
+            let result = match result {
                 Ok(value) => serde_json::json!({"ok":true,"value":value}),
                 Err(error) => serde_json::json!({"ok":false,"error":error.to_string()}),
             };
