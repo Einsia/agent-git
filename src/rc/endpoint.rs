@@ -1,6 +1,8 @@
 //! Shared executor endpoint routing keeps transport admission outside the executor.
 
 mod cloud;
+mod enqueue_receipt;
+mod input_receipt;
 mod output;
 pub(crate) mod receipts;
 
@@ -679,6 +681,35 @@ async fn serve_described(
                                 let _ = output.send_work(response.to_json(), work);
                             });
                         }
+                        Ok(frame) if matches!(frame.method(), "session.inputReceipt" | "session.ownerInputReceipt" | "session.enqueueReceipt") => {
+                            let queue = frame.method()=="session.enqueueReceipt";
+                            if queue && peer.cloud.is_none(){
+                                let response = Frame::error_response(original_id,RpcError::new(ErrorCode::Forbidden,"a session controller is required"));
+                                let _ = peer.output.send_work(response.to_json(),work);
+                                continue;
+                            }
+                            let key = input_receipt::key(&frame).and_then(|key| match &peer.cloud {
+                                Some(guard) => Some(guard.receipt_key(key, &frame)),
+                                None if frame.method() == "session.inputReceipt" => Some(key),
+                                None => None,
+                            });
+                            let store = receipt_store.clone();
+                            let output = peer.output.clone();
+                            let Ok(permit) = discovery_slots.clone().try_acquire_owned() else {
+                                let response = Frame::error_response(original_id, RpcError::new(ErrorCode::SessionBusy,"receipt reader busy"));
+                                let _ = output.send_work(response.to_json(), work);
+                                continue;
+                            };
+                            tokio::spawn(async move {
+                                let _permit = permit;
+                                let response = if queue {
+                                    enqueue_receipt::inspect(frame,original_id).await
+                                }else{
+                                    input_receipt::inspect(frame, original_id, store, key).await
+                                };
+                                let _ = output.send_work(response.to_json(), work);
+                            });
+                        }
                         Ok(frame) if frame.method() == "machine.describe" => {
                             let response = Frame::response(original_id, description.clone());
                             if let Some(log) = &diagnostics { log.response(client, &response); }
@@ -1164,6 +1195,29 @@ mod tests {
                 assert_eq!(response.result.unwrap()["turn_id"], "turn");
                 break;
             }
+        }
+        for (session, method, status) in [
+            ("conversation", "turn.start", "accepted"),
+            ("other", "turn.start", "unknown"),
+            ("conversation", "turn.steer", "unknown"),
+        ] {
+            let inspection = Frame::request(
+                "session.inputReceipt",
+                serde_json::json!({"session_id":session,"client_msg_id":"message","input_method":method}),
+            );
+            reader
+                .get_mut()
+                .write_all(format!("{}\n", inspection.to_json()).as_bytes())
+                .await
+                .unwrap();
+            let response = receive(&mut reader).await;
+            assert_eq!(response.id, inspection.id);
+            let result = response.result.unwrap();
+            assert_eq!(result["status"], status);
+            if status == "accepted" {
+                assert_eq!(result["turn_id"], "turn")
+            }
+            assert!(requests.try_recv().is_err());
         }
         server.abort();
     }

@@ -172,13 +172,18 @@ pub(crate) fn local_rc_dir() -> crate::Result<PathBuf> {
     state_dir(LOCAL_NAMESPACE)
 }
 
-pub(crate) fn state_dir(namespace: &str) -> crate::Result<PathBuf> {
+// A catalog reconciles the sources in its own home. A test registry paired
+// with a live catalog could evict the daemon's discovery records.
+fn state_home() -> crate::Result<PathBuf> {
     #[cfg(test)]
-    let home = test_agit_home_override()
-        .map(Ok)
-        .unwrap_or_else(crate::infra::config::agit_home)?;
-    #[cfg(not(test))]
-    let home = crate::infra::config::agit_home()?;
+    if let Some(home) = test_agit_home_override() {
+        return Ok(home);
+    }
+    crate::infra::config::agit_home()
+}
+
+pub(crate) fn state_dir(namespace: &str) -> crate::Result<PathBuf> {
+    let home = state_home()?;
     #[cfg(windows)]
     windows_security::validate_path(&home, true, false)?;
     let d = home.join(namespace);
@@ -192,12 +197,7 @@ pub(crate) fn state_dir(namespace: &str) -> crate::Result<PathBuf> {
 /// The directory of a daemon namespace, which may not exist: for inspections that must leave no
 /// state behind, where [`state_dir`] would create it.
 pub(crate) fn namespace_dir(namespace: &str) -> crate::Result<PathBuf> {
-    #[cfg(test)]
-    let home = test_agit_home_override()
-        .map(Ok)
-        .unwrap_or_else(crate::infra::config::agit_home)?;
-    #[cfg(not(test))]
-    let home = crate::infra::config::agit_home()?;
+    let home = state_home()?;
     #[cfg(windows)]
     windows_security::validate_path(&home, true, false)?;
     Ok(home.join(namespace))

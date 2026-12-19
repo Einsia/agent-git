@@ -163,7 +163,163 @@ fn retire_executed(
     Ok(())
 }
 
+pub(super) fn receipt_key(
+    hub: &str,
+    workspace: &str,
+    source: &str,
+    native: &str,
+    account: &str,
+    client: &str,
+) -> crate::Result<String> {
+    Ok(hex::encode(Sha256::digest(serde_json::to_vec(&(
+        hub, workspace, source, native, account, client,
+    ))?)))
+}
+
+const SCAN_BYTES: u64 = 4 * 1024 * 1024;
+
+// Keep only correlation state and an identity handle. Neither the claim nor the
+// executor's durable cursor may be changed by a read-only controller.
+struct Probe {
+    claim: PathBuf,
+    client: String,
+    file: same_file::Handle,
+    len: u64,
+    modified: Option<std::time::SystemTime>,
+    cursor: u64,
+    turn: Option<String>,
+    skip: bool,
+    delivered: bool,
+}
+static PROBES: std::sync::Mutex<std::collections::VecDeque<Probe>> =
+    std::sync::Mutex::new(std::collections::VecDeque::new());
+
 impl Receipt {
+    fn inspect_log(
+        &mut self,
+        claim: &std::path::Path,
+        path: &std::path::Path,
+        native: &str,
+    ) -> crate::Result<()> {
+        let mut file = super::native_inbox::open_regular(path)?;
+        super::native_inbox::verify_open_transcript(&mut file, native)?;
+        let handle = same_file::Handle::from_file(file.try_clone()?)?;
+        let metadata = file.metadata()?;
+        let len = metadata.len();
+        let modified = metadata.modified().ok();
+        let previous = {
+            let mut cache = PROBES.lock().unwrap_or_else(|e| e.into_inner());
+            cache
+                .iter()
+                .position(|p| p.claim == claim && p.client == self.client_id)
+                .and_then(|i| cache.remove(i))
+        };
+        if let Some(p) = previous {
+            if p.file != handle || len < p.len || (len == p.len && modified != p.modified) {
+                self.log_cursor = 0;
+                self.log_turn_id = None;
+                self.log_skip = false;
+            } else if p.cursor >= self.log_cursor {
+                self.log_cursor = p.cursor;
+                self.log_turn_id = p.turn;
+                self.log_skip = p.skip;
+                if p.delivered {
+                    self.status = "delivered".into();
+                    self.turn_id = self.log_turn_id.clone();
+                }
+            }
+        }
+        if self.status != "delivered" {
+            self.scan_open_log(file, path)?;
+        }
+        let entry = Probe {
+            claim: claim.into(),
+            client: self.client_id.clone(),
+            file: handle,
+            len,
+            modified,
+            cursor: self.log_cursor,
+            turn: self.log_turn_id.clone(),
+            skip: self.log_skip,
+            delivered: self.status == "delivered",
+        };
+        let mut cache = PROBES.lock().unwrap_or_else(|e| e.into_inner());
+        cache.retain(|p| p.claim != claim);
+        cache.push_front(entry);
+        cache.truncate(32);
+        Ok(())
+    }
+    // Never take the writer lock or submit from a receipt probe.
+    // The executor may have persisted its claim and died before saving the turn.
+    pub(super) fn inspect(path: &std::path::Path, native: &str) -> crate::Result<Value> {
+        let mut receipt = Self::read(path)?;
+        if matches!(receipt.status.as_str(), "unknown" | "queued")
+            && let Some(transcript) = receipt.log_path.clone()
+        {
+            // Missing/rotated transcripts cannot revoke a confirmed queue acknowledgement.
+            let _ = receipt.inspect_log(path, &transcript, native);
+        }
+        Ok(match (receipt.status.as_str(), receipt.turn_id) {
+            ("delivered", Some(turn)) if !turn.is_empty() => {
+                json!({"status":"accepted","turn_id":turn})
+            }
+            ("queued" | "delivered", _) => json!({"status":"queued"}),
+            ("rejected", _) => json!({"status":"refused"}),
+            _ => json!({"status":"unknown"}),
+        })
+    }
+
+    fn scan_open_log(&mut self, mut file: File, path: &std::path::Path) -> crate::Result<()> {
+        use std::io::{BufRead, Seek, SeekFrom};
+        if self.log_path.as_deref() != Some(path) || file.metadata()?.len() < self.log_cursor {
+            self.log_path = Some(path.to_path_buf());
+            self.log_cursor = 0;
+            self.log_turn_id = None;
+            self.log_skip = false;
+        }
+        file.seek(SeekFrom::Start(self.log_cursor))?;
+        let mut budget = SCAN_BYTES.min(file.metadata()?.len().saturating_sub(self.log_cursor));
+        let mut reader = std::io::BufReader::new(file);
+        const LINE_LIMIT: usize = 64 * 1024;
+        while budget > 0 {
+            let limit = budget.min(LINE_LIMIT as u64);
+            let mut line = Vec::new();
+            (&mut reader).take(limit).read_until(b'\n', &mut line)?;
+            if line.is_empty() {
+                break;
+            }
+            budget -= line.len() as u64;
+            let complete = line.ends_with(b"\n");
+            if !complete && line.len() < LINE_LIMIT && !self.log_skip {
+                break;
+            }
+            self.log_cursor += line.len() as u64;
+            if self.log_skip || !complete {
+                self.log_skip = !complete;
+                continue;
+            }
+            let Ok(record) = serde_json::from_slice::<Value>(&line) else {
+                continue;
+            };
+            if record["type"] != "event_msg" {
+                continue;
+            }
+            let payload = &record["payload"];
+            if payload["type"] == "task_started" {
+                self.log_turn_id = payload["turn_id"]
+                    .as_str()
+                    .filter(|id| crate::rc::harness::validate_native_turn_id(id).is_ok())
+                    .map(str::to_owned);
+            }
+            if payload["type"] == "user_message" && payload["client_id"] == self.client_id {
+                self.status = "delivered".into();
+                self.turn_id = self.log_turn_id.clone();
+                break;
+            }
+        }
+        Ok(())
+    }
+
     fn read(path: &std::path::Path) -> crate::Result<Self> {
         let file = super::native_inbox::open_regular(path)?;
         let mut bytes = Vec::new();
@@ -204,15 +360,14 @@ impl Request {
                 && self.message.len() <= crate::rc::native_inbox::MAX_MESSAGE,
             "the message must be nonempty and fit the native queue limit"
         );
-        let scope = serde_json::to_vec(&(
+        let key = receipt_key(
             &self.hub,
             &self.workspace_id,
             &self.source.source_id,
             &self.native_id,
             &self.account,
             &self.client_id,
-        ))?;
-        let key = hex::encode(Sha256::digest(scope));
+        )?;
         let digest = hex::encode(Sha256::digest(self.message.as_bytes()));
         crate::infra::config::create_state_dir(&self.receipts)?;
         ensure!(
@@ -346,59 +501,9 @@ impl Claim {
     }
 
     pub fn reconcile_log(&mut self, path: &std::path::Path, native_id: &str) -> crate::Result<()> {
-        use std::io::{BufRead, Seek, SeekFrom};
-        let mut file = crate::rc::native_inbox::open_regular(path)?;
-        crate::rc::native_inbox::verify_open_transcript(&mut file, native_id)?;
-        if self.receipt.log_path.as_deref() != Some(path)
-            || file.metadata()?.len() < self.receipt.log_cursor
-        {
-            self.receipt.log_path = Some(path.to_path_buf());
-            self.receipt.log_cursor = 0;
-            self.receipt.log_turn_id = None;
-            self.receipt.log_skip = false;
-        }
-        file.seek(SeekFrom::Start(self.receipt.log_cursor))?;
-        let mut reader = std::io::BufReader::new(file);
-        let mut budget = 4 * 1024 * 1024;
-        const LINE_LIMIT: usize = 64 * 1024;
-        while budget > 0 {
-            let limit = budget.min(LINE_LIMIT);
-            let mut line = Vec::new();
-            (&mut reader)
-                .take(limit as u64)
-                .read_until(b'\n', &mut line)?;
-            if line.is_empty() {
-                break;
-            }
-            budget -= line.len();
-            let complete = line.ends_with(b"\n");
-            if !complete && line.len() < LINE_LIMIT && !self.receipt.log_skip {
-                break;
-            }
-            self.receipt.log_cursor += line.len() as u64;
-            if self.receipt.log_skip || !complete {
-                self.receipt.log_skip = !complete;
-                continue;
-            }
-            let Ok(record) = serde_json::from_slice::<Value>(&line) else {
-                continue;
-            };
-            if record["type"] != "event_msg" {
-                continue;
-            }
-            let payload = &record["payload"];
-            if payload["type"] == "task_started" {
-                self.receipt.log_turn_id = payload["turn_id"]
-                    .as_str()
-                    .filter(|id| crate::rc::harness::validate_native_turn_id(id).is_ok())
-                    .map(str::to_owned);
-            }
-            if payload["type"] == "user_message" && payload["client_id"] == self.receipt.client_id {
-                self.receipt.status = "delivered".into();
-                self.receipt.turn_id = self.receipt.log_turn_id.clone();
-                break;
-            }
-        }
+        let mut file = super::native_inbox::open_regular(path)?;
+        super::native_inbox::verify_open_transcript(&mut file, native_id)?;
+        self.receipt.scan_open_log(file, path)?;
         self.save()
     }
 

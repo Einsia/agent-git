@@ -309,6 +309,10 @@ async fn encrypted_cloud_ingress() {
     for (method, params) in [
         ("session.history", json!({"session_id":"hidden"})),
         (
+            "session.inputReceipt",
+            json!({"session_id":"hidden","client_msg_id":"intent","input_method":"turn.start"}),
+        ),
+        (
             "fs.readSessionImage",
             json!({"session_id":"hidden","path":"shot.png"}),
         ),
@@ -335,6 +339,15 @@ async fn encrypted_cloud_ingress() {
         panic!("missing control request")
     };
     assert_eq!(frame.caller.unwrap().role, "operator");
+    let probe = Frame::request(
+        "session.inputReceipt",
+        json!({"session_id":"visible","client_msg_id":"intent","input_method":"turn.start"}),
+    );
+    sink.send(Packet::Text(probe.to_json())).await.unwrap();
+    let reply = receive(&mut source).await;
+    assert_eq!(reply.id, probe.id);
+    assert_eq!(reply.result.unwrap(), json!({"status":"unknown"}));
+    assert!(requests.try_recv().is_err());
     sink.send(Packet::Text(turn.to_json())).await.unwrap();
     let closed = source.next().await;
     assert!(closed.is_none() || closed.unwrap().is_err());

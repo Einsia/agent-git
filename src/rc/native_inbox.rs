@@ -120,6 +120,35 @@ struct Receipt {
     status: String,
 }
 
+pub(super) fn receipt_key(
+    hub: &str,
+    workspace: &str,
+    source: Option<&str>,
+    native: &str,
+    account: &str,
+    client: &str,
+) -> crate::Result<String> {
+    let scope = match source {
+        Some(source) => serde_json::to_vec(&(
+            "source-native-inbox-v1",
+            hub,
+            workspace,
+            source,
+            native,
+            account,
+            client,
+        ))?,
+        None => serde_json::to_vec(&(hub, workspace, native, account, client))?,
+    };
+    Ok(hex::encode(Sha256::digest(scope)))
+}
+
+pub(super) fn queued(path: &Path) -> crate::Result<bool> {
+    let mut bytes = Vec::new();
+    open_regular(path)?.take(4096).read_to_end(&mut bytes)?;
+    Ok(serde_json::from_slice::<Receipt>(&bytes)?.status == "queued")
+}
+
 pub(crate) fn sync_directory(path: &Path) -> crate::Result<()> {
     #[cfg(unix)]
     std::fs::File::open(path)?.sync_all()?;
@@ -228,26 +257,16 @@ impl Prepared {
         if let Some(parent) = self.receipts.parent() {
             sync_directory(parent)?;
         }
-        let scope = if let Some(context) = &self.source {
-            serde_json::to_vec(&(
-                "source-native-inbox-v1",
-                &self.hub,
-                &self.request.workspace_id,
-                &context.source.source_id,
-                &self.request.session_id,
-                &self.account,
-                &self.request.client_msg_id,
-            ))?
-        } else {
-            serde_json::to_vec(&(
-                &self.hub,
-                &self.request.workspace_id,
-                &self.request.session_id,
-                &self.account,
-                &self.request.client_msg_id,
-            ))?
-        };
-        let key = hex::encode(Sha256::digest(scope));
+        let key = receipt_key(
+            &self.hub,
+            &self.request.workspace_id,
+            self.source
+                .as_ref()
+                .map(|ctx| ctx.source.source_id.as_str()),
+            &self.request.session_id,
+            &self.account,
+            &self.request.client_msg_id,
+        )?;
         let path = self.receipts.join(format!("{key}.json"));
         let digest = hex::encode(Sha256::digest(self.request.message.as_bytes()));
         // A durable receipt is authoritative for retries. Return it before probing the native

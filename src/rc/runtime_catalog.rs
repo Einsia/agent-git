@@ -232,11 +232,7 @@ pub(crate) struct Catalog {
 
 impl Catalog {
     pub fn open() -> crate::Result<Self> {
-        Self::open_in(
-            Registry::open()?,
-            &crate::infra::config::agit_home()?,
-            &REBUILT,
-        )
+        Self::open_in(Registry::open()?, &super::state_home()?, &REBUILT)
     }
 
     /// The catalog holds only what discovery read from the runtimes' own records (sources, their
@@ -820,7 +816,7 @@ impl Catalog {
 /// source id. The catalog is read as it is, never created or rebuilt: a listing must not touch it.
 pub(crate) fn sweep_states()
 -> crate::Result<std::collections::BTreeMap<String, (String, Option<String>)>> {
-    let database = crate::infra::config::agit_home()?
+    let database = super::state_home()?
         .join("runtime-catalog")
         .join("catalog.sqlite");
     if !database.exists() {
@@ -1126,6 +1122,24 @@ impl Drop for Worker {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn discovery_and_read_only_status_follow_the_same_isolated_home() {
+        let root = tempfile::tempdir().unwrap();
+        crate::rc::with_agit_home(root.path(), || {
+            let catalog = Catalog::open().unwrap();
+            assert_eq!(
+                catalog.database,
+                root.path().join("runtime-catalog/catalog.sqlite")
+            );
+            let registry = Registry::open().unwrap();
+            let home = root.path().join("runtime");
+            std::fs::create_dir(&home).unwrap();
+            let source = registry.register(&home, None, None, None).unwrap();
+            catalog.reconcile(&Default::default()).unwrap();
+            assert!(sweep_states().unwrap().contains_key(&source.source_id));
+        });
+    }
 
     /// The worker's report reaches every row a list could miss: its first round reports the rows
     /// that round's own scan found, a catalog recreated under a new instance reports a reset for

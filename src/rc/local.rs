@@ -242,7 +242,7 @@ pub fn start_foreground() -> crate::Result<()> {
         .build()?;
     rt.block_on(super::daemon::Daemon::run(super::daemon::Options {
         local_owner: true,
-        hub: "local-owner".into(),
+        hub: WORKSPACE.into(),
     }))
 }
 
