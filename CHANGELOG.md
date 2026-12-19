@@ -8,6 +8,15 @@ its [GitHub Release](https://github.com/Einsia/agent-git/releases), and the
 
 ## [Unreleased]
 
+## [0.2.95] - 2026-12-20
+
+### Added
+
+- With a compatible Hub, Desktop can now use `agit rc local team-project` to
+  list organizations, browse and create projects, view members, send and
+  respond to invitations, and list sessions explicitly assigned to a project.
+  Project membership alone does not grant remote control of those sessions.
+
 ## [0.2.94] - 2026-12-19
 
 ### Added
