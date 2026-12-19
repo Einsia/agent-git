@@ -137,6 +137,106 @@ fn route(r: &Request) -> crate::Result<String> {
     })
 }
 
+/// A fixed set of team-project operations for the desktop's authenticated CLI boundary.
+/// The renderer never chooses an HTTP method, path, or bearer credential.
+#[derive(Deserialize)]
+#[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]
+pub enum TeamProjectRequest {
+    Organizations,
+    Projects {
+        org_id: String,
+    },
+    Create {
+        org_id: String,
+        name: String,
+    },
+    Invite {
+        project_id: String,
+        username: String,
+    },
+    Members {
+        project_id: String,
+    },
+    PreviewInvitation {
+        id: String,
+        token: String,
+    },
+    AcceptInvitation {
+        id: String,
+        token: String,
+    },
+    Sessions {
+        project_id: String,
+    },
+}
+
+fn invitation_token(token: &str) -> crate::Result<()> {
+    ensure!(
+        token.len() == 64 && token.bytes().all(|byte| byte.is_ascii_hexdigit()),
+        "Invalid team project invitation"
+    );
+    Ok(())
+}
+
+impl Client {
+    pub fn team_project(&self, request: TeamProjectRequest) -> crate::Result<Value> {
+        ensure!(
+            self.has_token(),
+            "Sign in to AgentGit before managing team projects"
+        );
+        match request {
+            TeamProjectRequest::Organizations => self.get("api/orgs"),
+            TeamProjectRequest::Projects { org_id } => {
+                self.get(&format!("api/team-projects?org_id={}", encode(&org_id)))
+            }
+            TeamProjectRequest::Create { org_id, name } => {
+                let name = name.trim();
+                ensure!(
+                    !org_id.is_empty() && !name.is_empty() && name.chars().count() <= 64,
+                    "Select an organization and enter a project name (up to 64 characters)"
+                );
+                self.post("api/team-projects", &json!({"org_id":org_id,"name":name}))
+            }
+            TeamProjectRequest::Invite {
+                project_id,
+                username,
+            } => {
+                let username = username.trim();
+                ensure!(
+                    !username.is_empty() && username.len() <= 256,
+                    "Enter an account username to invite"
+                );
+                self.post(
+                    &format!("api/team-projects/{}/invitations", segment(&project_id)?),
+                    &json!({"username":username}),
+                )
+            }
+            TeamProjectRequest::Members { project_id } => self.get(&format!(
+                "api/team-projects/{}/members",
+                segment(&project_id)?
+            )),
+            TeamProjectRequest::PreviewInvitation { id, token } => {
+                invitation_token(&token)?;
+                self.post(
+                    &format!("api/team-project-invitations/{}/preview", segment(&id)?),
+                    &json!({"token":token}),
+                )
+            }
+            TeamProjectRequest::AcceptInvitation { id, token } => {
+                invitation_token(&token)?;
+                self.post(
+                    &format!("api/team-project-invitations/{}/accept", segment(&id)?),
+                    &json!({"token":token}),
+                )
+            }
+            TeamProjectRequest::Sessions { project_id } => self.get(&format!(
+                "api/team-projects/{}/sessions",
+                segment(&project_id)?
+            )),
+        }
+    }
+}
+
 impl Client {
     pub fn catalog_read(&self, request: Request) -> crate::Result<Value> {
         if request.operation == "status" {
@@ -185,6 +285,31 @@ mod tests {
             ))
             .is_err()
         );
+    }
+    /// The desktop accepts only typed team project operations; an arbitrary route, malformed
+    /// invitation, or injected path never reaches the authenticated Hub client.
+    #[test]
+    fn team_project_requests_reject_arbitrary_paths_and_invitation_tokens() {
+        assert!(
+            serde_json::from_value::<TeamProjectRequest>(
+                json!({"operation":"delete","path":"/api/agents"})
+            )
+            .is_err()
+        );
+        assert!(
+            serde_json::from_value::<TeamProjectRequest>(
+                json!({"operation":"create","org_id":"team","name":"work","path":"/api/agents"})
+            )
+            .is_err()
+        );
+        for id in ["..", "a/b", "https://evil.test", ""] {
+            assert!(segment(id).is_err());
+        }
+        for token in ["", "xyz", "a&session=other"] {
+            assert!(invitation_token(token).is_err());
+        }
+        assert!(invitation_token(&"a".repeat(64)).is_ok());
+        assert_eq!(encode("team&other"), "team%26other");
     }
     #[test]
     fn refs_queries_and_file_names_cannot_inject_parameters() {
