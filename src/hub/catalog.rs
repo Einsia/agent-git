@@ -168,6 +168,17 @@ pub enum TeamProjectRequest {
     Sessions {
         project_id: String,
     },
+    SessionAssignment {
+        agent_id: String,
+        session_id: String,
+    },
+    AssignSession {
+        project_id: String,
+        agent_id: String,
+        session_id: String,
+        #[serde(deserialize_with = "Option::deserialize")]
+        expected_project_id: Option<String>,
+    },
 }
 
 fn invitation_token(token: &str) -> crate::Result<()> {
@@ -233,6 +244,33 @@ impl Client {
                 "api/team-projects/{}/sessions",
                 segment(&project_id)?
             )),
+            TeamProjectRequest::SessionAssignment {
+                agent_id,
+                session_id,
+            } => self.get(&format!(
+                "api/team-project-sessions/{}/{}",
+                segment(&agent_id)?,
+                segment(&session_id)?
+            )),
+            TeamProjectRequest::AssignSession {
+                project_id,
+                agent_id,
+                session_id,
+                expected_project_id,
+            } => {
+                if let Some(previous) = &expected_project_id {
+                    segment(previous)?;
+                }
+                self.put(
+                    &format!(
+                        "api/team-projects/{}/sessions/{}/{}",
+                        segment(&project_id)?,
+                        segment(&agent_id)?,
+                        segment(&session_id)?,
+                    ),
+                    &json!({"expected_project_id":expected_project_id}),
+                )
+            }
         }
     }
 }
@@ -310,6 +348,18 @@ mod tests {
         }
         assert!(invitation_token(&"a".repeat(64)).is_ok());
         assert_eq!(encode("team&other"), "team%26other");
+        assert!(serde_json::from_value::<TeamProjectRequest>(
+            json!({"operation":"assign_session","project_id":"project", "agent_id":"source", "session_id":"session"})
+        ).is_err());
+        assert!(serde_json::from_value::<TeamProjectRequest>(
+            json!({"operation":"session_assignment","agent_id":"source", "session_id":"session", "url":"https://elsewhere.test"})
+        ).is_err());
+        assert!(
+            serde_json::from_value::<TeamProjectRequest>(
+                json!({"operation":"assign_session","project_id":"project", "agent_id":"source", "session_id":"session", "expected_project_id":null, "method":"DELETE"})
+            )
+            .is_err()
+        );
     }
     #[test]
     fn refs_queries_and_file_names_cannot_inject_parameters() {
