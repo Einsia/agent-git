@@ -8,6 +8,15 @@ its [GitHub Release](https://github.com/Einsia/agent-git/releases), and the
 
 ## [Unreleased]
 
+## [0.2.96] - 2026-12-21
+
+### Added
+
+- With a compatible Hub, Desktop can now use `agit rc local team-project` to
+  let session creators check which team project a saved session belongs to
+  and assign it to a project. If the assignment has changed since the last
+  check, Hub rejects the update instead of overwriting the newer choice.
+
 ## [0.2.95] - 2026-12-20
 
 ### Added
