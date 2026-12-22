@@ -19,6 +19,12 @@ impl Drop for ActiveProjection {
     }
 }
 
+pub(crate) fn with_projection<T>(repo: &Path, project: impl FnOnce() -> Result<T>) -> Result<T> {
+    ACTIVE.with(|active| active.set(true));
+    let _active = ActiveProjection;
+    crate::domain::privacy::association::during_projection(repo, project)
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Input {
@@ -130,20 +136,20 @@ pub(crate) fn execute(repo: Option<&Path>, text: &str) -> Result<Outcome> {
     )?)?;
     let log = bounded(&directory.join("LOG"), storage::MAX_MATERIALIZED_BYTES)?;
     let view = bounded(&directory.join("VIEW"), storage::MAX_MATERIALIZED_BYTES)?;
-    let redactor = Redactor::new(input.persona)
-        .with_repository(repo.context("delivery repository is missing")?)?;
-    ACTIVE.with(|active| active.set(true));
-    let _active = ActiveProjection;
-    let mut projection = project_session_internal(
-        &input.policy,
-        &mut input.aliases,
-        input.branch.as_deref(),
-        &log,
-        &view,
-        &input.metadata,
-        &redactor,
-        false,
-    )?;
+    let repo = repo.context("delivery repository is missing")?;
+    let redactor = Redactor::new(input.persona).with_repository(repo)?;
+    let mut projection = with_projection(repo, || {
+        project_session_internal(
+            &input.policy,
+            &mut input.aliases,
+            input.branch.as_deref(),
+            &log,
+            &view,
+            &input.metadata,
+            &redactor,
+            false,
+        )
+    })?;
     let files = projection
         .prepare_git(&input.session)?
         .into_iter()

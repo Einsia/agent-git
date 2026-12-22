@@ -68,11 +68,61 @@ fn selector(path: &Path, owner: &Owner) -> crate::Result<Selector> {
     })
 }
 
+thread_local! {
+    static PROJECTION_SELECTOR: std::cell::RefCell<Option<Selector>> = const {
+        std::cell::RefCell::new(None)
+    };
+}
+
+struct ProjectionSelector;
+impl Drop for ProjectionSelector {
+    fn drop(&mut self) {
+        PROJECTION_SELECTOR.with(|slot| *slot.borrow_mut() = None);
+    }
+}
+
+pub(crate) fn during_projection<T>(
+    path: &Path,
+    project: impl FnOnce() -> crate::Result<T>,
+) -> crate::Result<T> {
+    let _reset = ProjectionSelector;
+    let result = project()?;
+    if let Some(selected) = PROJECTION_SELECTOR.with(|slot| slot.borrow().clone()) {
+        ensure!(
+            selector(path, &selected.owner)? == selected,
+            "privacy repository changed during projection"
+        );
+    }
+    Ok(result)
+}
+
+fn worker_selector(path: &Path, owner: &Owner) -> crate::Result<Selector> {
+    if !crate::domain::privacy_publication::delivery_worker::active() {
+        return selector(path, owner);
+    }
+    let root = path.canonicalize()?;
+    PROJECTION_SELECTOR.with(|slot| {
+        let mut slot = slot.borrow_mut();
+        if let Some(selected) = slot.as_ref() {
+            ensure!(
+                selected.root == root && &selected.owner == owner,
+                "privacy repository changed during projection"
+            );
+            return Ok(selected.clone());
+        }
+        let selected = selector(path, owner)?;
+        *slot = Some(selected.clone());
+        Ok(selected)
+    })
+}
+
 /// Register interest without contacting the Hub. Failure clears any previously observed scope.
 pub fn remember(store: &mut Store, path: &Path) -> crate::Result<()> {
     let common = crate::domain::repo::common_git_dir(path).canonicalize()?;
     let root = path.canonicalize()?;
-    let selected = store.owner().and_then(|owner| selector(path, owner).ok());
+    let selected = store
+        .owner()
+        .and_then(|owner| worker_selector(path, owner).ok());
     let encoded = selected.as_ref().map(serde_json::to_string).transpose()?;
     let tx = store
         .db
@@ -120,7 +170,7 @@ pub fn scope(store: &Store, path: &Path) -> Option<String> {
             return None;
         }
     }
-    let selected = selector(path, store.owner()?).ok()?;
+    let selected = worker_selector(path, store.owner()?).ok()?;
     let encoded = serde_json::to_string(&selected).ok()?;
     store
         .db
@@ -313,4 +363,93 @@ pub fn register(path: &Path) {
         let resolved = resolve(&client, &selected)?;
         save(&mut store, &selected, resolved)
     })();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        domain::privacy_publication::delivery_worker::with_projection,
+        infra::credentials::{self, HubCredential},
+    };
+
+    /// Changing the remote after selecting a scope invalidates the in-flight result and
+    /// releases the selector before the worker handles another projection.
+    #[test]
+    fn projection_rejects_remote_change_and_clears_selector() {
+        const CHILD: &str = "AGIT_PROJECTION_SELECTOR_TEST_CHILD";
+        const HUB: &str = "https://hub.example.invalid";
+        if std::env::var_os(CHILD).is_none() {
+            let home = tempfile::tempdir().unwrap();
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .arg("--exact")
+                .arg(
+                    concat!(
+                        module_path!(),
+                        "::projection_rejects_remote_change_and_clears_selector"
+                    )
+                    .trim_start_matches("agit::"),
+                )
+                .env(CHILD, "1")
+                .env("AGIT_HOME", home.path())
+                .env("AGIT_HUB_URL", HUB)
+                .env_remove("GIT_CONFIG_COUNT")
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{output:?}");
+            assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
+            return;
+        }
+
+        let home = crate::infra::config::agit_home().unwrap();
+        let owner = keys::owner(HUB, "fixture-account").unwrap();
+        credentials::save(
+            HUB,
+            &HubCredential {
+                account_id: Some(owner.account.clone()),
+                username: "fixture".into(),
+                email: None,
+                hub: None,
+                access_token: "fixture-access".into(),
+                access_expires_at: String::new(),
+                refresh_token: "fixture-refresh".into(),
+                refresh_expires_at: String::new(),
+            },
+        )
+        .unwrap();
+        let repo = Repo::init(&home.join("repo")).unwrap();
+        let path = repo.root();
+        repo.set_remote(&format!("{HUB}/fixture/a.git")).unwrap();
+        let mut store = Store::open(&home.join("dictionary"), Some(owner.clone())).unwrap();
+        remember(&mut store, path).unwrap();
+        save(
+            &mut store,
+            &selector(path, &owner).unwrap(),
+            Some("scope-a".into()),
+        )
+        .unwrap();
+
+        let error = with_projection(path, || {
+            assert_eq!(scope(&store, path).as_deref(), Some("scope-a"));
+            repo.set_remote(&format!("{HUB}/fixture/b.git"))?;
+            let selected = scope(&store, path);
+            assert_eq!(selected.as_deref(), Some("scope-a"));
+            Ok(selected)
+        })
+        .unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "privacy repository changed during projection"
+        );
+
+        remember(&mut store, path).unwrap();
+        save(
+            &mut store,
+            &selector(path, &owner).unwrap(),
+            Some("scope-b".into()),
+        )
+        .unwrap();
+        let selected = with_projection(path, || Ok(scope(&store, path))).unwrap();
+        assert_eq!(selected.as_deref(), Some("scope-b"));
+    }
 }

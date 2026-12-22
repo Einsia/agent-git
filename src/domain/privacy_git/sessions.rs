@@ -6,6 +6,7 @@ use crate::domain::session_privacy::{
     AcceptedSnapshot, PublishedSnapshot, SESSION_ENVELOPE_VERSION, SessionPrivacy,
     SessionPublicationManifest, SessionScheme, SessionSnapshotBinding, SourceCommitter,
 };
+use crate::domain::storage::DeliveryMaterializer;
 use crate::hub::{
     git::RemoteRefs, identity::RemoteIdentity, privacy::sessions::SessionPrivacyResponse,
 };
@@ -1061,6 +1062,7 @@ impl ProjectedHistory {
         // writes.
         let mut written = std::collections::HashMap::new();
         let mut projector = projection::Projector::default();
+        let mut delivery_materializer = DeliveryMaterializer::default();
         let mut imports = crate::commands::plumbing::CommitImports::default();
         let mut completed = BTreeSet::new();
         let mut reused = 0;
@@ -1439,8 +1441,8 @@ impl ProjectedHistory {
                                 milestone: metadata.milestone.clone(),
                                 ..original_metadata.clone()
                             };
-                            let (commit, report) =
-                                delivery.project_snapshot(super::delivery::Snapshot {
+                            let (commit, report) = delivery.project_snapshot(
+                                super::delivery::Snapshot {
                                     source: &source,
                                     destination: &repo,
                                     oid,
@@ -1451,7 +1453,9 @@ impl ProjectedHistory {
                                     aliases,
                                     branch,
                                     redactor,
-                                })?;
+                                },
+                                &mut delivery_materializer,
+                            )?;
                             reports.push(report);
                             commit
                         } else if let Some(response) = config {
