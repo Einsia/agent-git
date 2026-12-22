@@ -8,6 +8,13 @@ its [GitHub Release](https://github.com/Einsia/agent-git/releases), and the
 
 ## [Unreleased]
 
+## [0.2.97] - 2026-12-23
+
+### Changed
+
+- agit prepares sessions for upload faster by reusing validated events
+  across snapshots and avoiding repeated lookups of repository privacy rules.
+
 ## [0.2.96] - 2026-12-21
 
 ### Added
