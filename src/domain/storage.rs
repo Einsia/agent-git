@@ -131,7 +131,13 @@ pub fn envelope_line(envelope: &Envelope) -> String {
 /// Beyond the JSON shape this checks the canonical bytes, the trailing LF, the session id and
 /// `_object_hash = hash(content)`, so the returned envelope is safe to compute an event id from.
 pub fn parse_envelope_line(line: &str) -> Result<Envelope> {
-    let fingerprint = validation::fingerprint(line);
+    parse_envelope_line_with_fingerprint(line, validation::fingerprint(line))
+}
+
+fn parse_envelope_line_with_fingerprint(
+    line: &str,
+    fingerprint: Option<[u8; 32]>,
+) -> Result<Envelope> {
     if fingerprint.as_ref().is_some_and(validation::contains) {
         return parse_authenticated_envelope(line);
     }
@@ -204,8 +210,12 @@ pub fn parse_envelopes(text: &str) -> Result<Vec<Envelope>> {
 
 /// event id = `SHA256(canonical full envelope line, trailing LF included)[..40]`.
 pub fn event_id(envelope_line: &str) -> Result<String> {
-    parse_envelope_line(envelope_line)?;
-    Ok(canonical_event_id(envelope_line))
+    let fingerprint = validation::fingerprint(envelope_line);
+    parse_envelope_line_with_fingerprint(envelope_line, fingerprint)?;
+    Ok(fingerprint.map_or_else(
+        || canonical_event_id(envelope_line),
+        |digest| hex::encode(digest)[..meta::EVENT_ID_HEX_LEN].to_owned(),
+    ))
 }
 
 /// [`event_id`] of a line already known to be a canonical envelope. Hashing unvalidated bytes
@@ -603,22 +613,19 @@ fn validate_envelope_input_bounds_with_limits(
         anyhow::bail!("{label} exceeds the {max_materialized_bytes}-byte snapshot limit");
     }
 
-    let mut line_bytes = 0usize;
-    let mut events = 0usize;
-    for byte in text.bytes() {
-        line_bytes = line_bytes
-            .checked_add(1)
-            .context("envelope line size overflow")?;
-        if line_bytes > max_event_bytes {
+    let mut line_start = 0;
+    for (index, newline) in memchr::memchr_iter(b'\n', text.as_bytes()).enumerate() {
+        let line_end = newline + 1;
+        if line_end - line_start > max_event_bytes {
             anyhow::bail!("{label} event exceeds the {max_event_bytes}-byte limit");
         }
-        if byte == b'\n' {
-            events = events.checked_add(1).context("event count overflow")?;
-            if events > max_events {
-                anyhow::bail!("{label} exceeds {max_events} events");
-            }
-            line_bytes = 0;
+        if index >= max_events {
+            anyhow::bail!("{label} exceeds {max_events} events");
         }
+        line_start = line_end;
+    }
+    if text.len() - line_start > max_event_bytes {
+        anyhow::bail!("{label} event exceeds the {max_event_bytes}-byte limit");
     }
     Ok(())
 }
@@ -1092,6 +1099,112 @@ pub(crate) fn materialize_pair_local(
     )
 }
 
+/// Retains validated ranges from the preceding snapshot for the duration of a publication.
+#[cfg(feature = "cli")]
+#[derive(Default)]
+pub(crate) struct DeliveryMaterializer {
+    log: zeroize::Zeroizing<String>,
+    events: HashMap<String, (String, std::ops::Range<usize>)>,
+}
+
+#[cfg(feature = "cli")]
+impl DeliveryMaterializer {
+    pub(crate) fn materialize_pair(
+        &mut self,
+        repo_root: &Path,
+        commit: &str,
+        limit: usize,
+    ) -> Result<(String, String)> {
+        immutable_local_oid(commit)?;
+        let policy = ReadPolicy::LocalOnly;
+        let mut next = Self::default();
+        let (log, view) = read_materialization_pair(
+            repo_root,
+            commit,
+            limit,
+            policy,
+            |commit, log_ids, view_ids| {
+                let max_event = limit.min(MAX_EVENT_BYTES);
+                materialize_validated_pair(
+                    log_ids,
+                    view_ids,
+                    max_event,
+                    limit,
+                    limit,
+                    |unique| {
+                        let objects = inspect_git_event_objects_with_policy(
+                            repo_root, commit, unique, policy,
+                        )?;
+                        let sizes = objects.iter().map(|(_, size)| *size).collect();
+                        Ok((sizes, objects))
+                    },
+                    |unique, _, offsets, output, objects| {
+                        let mut missing = Vec::new();
+                        let mut missing_sizes = Vec::new();
+                        let mut missing_offsets = Vec::new();
+                        for ((id, (blob, size)), &offset) in
+                            unique.iter().zip(&objects).zip(offsets)
+                        {
+                            if let Some((_, range)) = self
+                                .events
+                                .get(*id)
+                                .filter(|(cached, range)| cached == blob && range.len() == *size)
+                            {
+                                output[offset..offset + size]
+                                    .copy_from_slice(&self.log.as_bytes()[range.clone()]);
+                            } else {
+                                missing.push(*id);
+                                missing_sizes.push(*size);
+                                missing_offsets.push(offset);
+                            }
+                        }
+                        if !missing.is_empty() {
+                            read_git_events_into_output_with_policy(
+                                repo_root,
+                                commit,
+                                &missing,
+                                &missing_sizes,
+                                &missing_offsets,
+                                output,
+                                policy,
+                            )?;
+                            validate_unique_output(
+                                &missing,
+                                &missing_sizes,
+                                &missing_offsets,
+                                output,
+                                max_event,
+                            )?;
+                        }
+                        const MAX_CACHE_BYTES: usize = 64 * 1024 * 1024;
+                        const INDEX_BYTES_PER_EVENT: usize = 256;
+                        if output
+                            .len()
+                            .saturating_add(unique.len() * INDEX_BYTES_PER_EVENT)
+                            <= MAX_CACHE_BYTES
+                        {
+                            next.events = unique
+                                .iter()
+                                .zip(objects)
+                                .zip(offsets)
+                                .map(|((id, (blob, size)), &offset)| {
+                                    ((*id).to_owned(), (blob, offset..offset + size))
+                                })
+                                .collect();
+                        }
+                        Ok(())
+                    },
+                )
+            },
+        )?;
+        if !next.events.is_empty() {
+            next.log = zeroize::Zeroizing::new(log.clone());
+        }
+        *self = next;
+        Ok((log, view))
+    }
+}
+
 /// A sequence file cannot exceed the longest legal sequence of SHA-256 IDs and their LFs.
 #[cfg(feature = "cli")]
 const MAX_SEQUENCE_FILE_BYTES: usize = MAX_SEQUENCE_EVENTS * 65;
@@ -1385,6 +1498,41 @@ fn materialize_pair_with_policy(
     max_unique_event_bytes: usize,
     policy: ReadPolicy,
 ) -> Result<(String, String)> {
+    let event_limit = if matches!(policy, ReadPolicy::AllowTransport) {
+        MAX_EVENT_BYTES
+    } else {
+        max_unique_event_bytes.min(MAX_EVENT_BYTES)
+    };
+    read_materialization_pair(
+        repo_root,
+        git_ref,
+        max_sequence_bytes,
+        policy,
+        |commit, log, view| {
+            materialize_pair_ids_with_limits(
+                log,
+                view,
+                event_limit,
+                max_sequence_bytes,
+                max_unique_event_bytes,
+                |unique| inspect_git_event_sizes_with_policy(repo_root, commit, unique, policy),
+                |unique, sizes, offsets, output| {
+                    read_git_events_into_output_with_policy(
+                        repo_root, commit, unique, sizes, offsets, output, policy,
+                    )
+                },
+            )
+        },
+    )
+}
+
+fn read_materialization_pair(
+    repo_root: &Path,
+    git_ref: &str,
+    max_sequence_bytes: usize,
+    policy: ReadPolicy,
+    materialize_v1: impl FnOnce(&str, &[String], &[String]) -> Result<(String, String)>,
+) -> Result<(String, String)> {
     if git_ref.is_empty()
         || git_ref.len() > 1024
         || git_ref.starts_with('-')
@@ -1403,11 +1551,6 @@ fn materialize_pair_with_policy(
         max_sequence_bytes.min(MAX_MATERIALIZED_BYTES)
     } else {
         MAX_MATERIALIZED_BYTES
-    };
-    let event_limit = if local {
-        max_unique_event_bytes.min(MAX_EVENT_BYTES)
-    } else {
-        MAX_EVENT_BYTES
     };
     let meta_bytes = git_blob_with_policy(repo_root, &commit, meta::FILE, meta_limit, policy)?;
     let snapshot: meta::Meta = serde_json::from_slice(&meta_bytes)
@@ -1433,25 +1576,7 @@ fn materialize_pair_with_policy(
                 .with_context(|| format!("invalid v1 sequence {git_ref}:{}", meta::VIEW_FILE))?;
             drop(view_sequence);
 
-            materialize_pair_ids_with_limits(
-                &log_ids,
-                &view_ids,
-                event_limit,
-                max_sequence_bytes,
-                max_unique_event_bytes,
-                |unique| inspect_git_event_sizes_with_policy(repo_root, &commit, unique, policy),
-                |unique, sizes, first_offsets, output| {
-                    read_git_events_into_output_with_policy(
-                        repo_root,
-                        &commit,
-                        unique,
-                        sizes,
-                        first_offsets,
-                        output,
-                        policy,
-                    )
-                },
-            )
+            materialize_v1(&commit, &log_ids, &view_ids)
         }
     }
 }
@@ -1874,6 +1999,29 @@ fn materialize_pair_ids_with_limits<'a>(
     inspect: impl FnOnce(&[&'a str]) -> Result<Vec<usize>>,
     fill_log: impl FnOnce(&[&'a str], &[usize], &[usize], &mut [u8]) -> Result<()>,
 ) -> Result<(String, String)> {
+    materialize_validated_pair(
+        log_ids,
+        view_ids,
+        max_event_bytes,
+        max_sequence_bytes,
+        max_unique_event_bytes,
+        |unique| Ok((inspect(unique)?, ())),
+        |unique, sizes, offsets, output, ()| {
+            fill_log(unique, sizes, offsets, output)?;
+            validate_unique_output(unique, sizes, offsets, output, max_event_bytes)
+        },
+    )
+}
+
+fn materialize_validated_pair<'a, T>(
+    log_ids: &'a [String],
+    view_ids: &[String],
+    max_event_bytes: usize,
+    max_sequence_bytes: usize,
+    max_unique_event_bytes: usize,
+    inspect: impl FnOnce(&[&'a str]) -> Result<(Vec<usize>, T)>,
+    fill_validated_log: impl FnOnce(&[&'a str], &[usize], &[usize], &mut [u8], T) -> Result<()>,
+) -> Result<(String, String)> {
     let (unique, indexes) = index_unique_ids(log_ids)?;
     if let Some(id) = view_ids
         .iter()
@@ -1881,10 +2029,11 @@ fn materialize_pair_ids_with_limits<'a>(
     {
         anyhow::bail!("VIEW references event {id} which is not reachable from LOG");
     }
-    let sizes = if unique.is_empty() {
-        Vec::new()
+    let (sizes, inspected) = if unique.is_empty() {
+        (Vec::new(), None)
     } else {
-        inspect(&unique)?
+        let (sizes, inspected) = inspect(&unique)?;
+        (sizes, Some(inspected))
     };
     validate_event_sizes(&unique, &sizes, max_event_bytes)?;
     validate_unique_event_bytes(&sizes, max_unique_event_bytes)?;
@@ -1899,9 +2048,8 @@ fn materialize_pair_ids_with_limits<'a>(
     // first LOG occurrence; VIEW copies from those validated ranges without a second body cache.
     let mut log = allocate_materialization_output(log_bytes)?;
     let mut view = allocate_materialization_output(view_bytes)?;
-    if !unique.is_empty() {
-        fill_log(&unique, &sizes, &log_first_offsets, &mut log)?;
-        validate_unique_output(&unique, &sizes, &log_first_offsets, &log, max_event_bytes)?;
+    if let Some(inspected) = inspected {
+        fill_validated_log(&unique, &sizes, &log_first_offsets, &mut log, inspected)?;
         expand_sequence(log_ids, &indexes, &sizes, &log_first_offsets, &mut log)?;
     }
 
@@ -2953,6 +3101,10 @@ mod tests {
         );
         assert_ne!(event_id(&a).unwrap(), event_id(&b).unwrap());
         assert!(event_id(a.trim_end_matches('\n')).is_err());
+        assert_eq!(
+            without_validation_cache(|| event_id(&a)).unwrap(),
+            event_id(&a).unwrap()
+        );
     }
 
     #[test]
@@ -2972,6 +3124,7 @@ mod tests {
         value["_object_hash"] = json!("0".repeat(40));
         let tampered = format!("{}\n", serde_json::to_string(&value).unwrap());
         assert!(parse_envelope_line(&tampered).is_err());
+        assert!(event_id(&tampered).is_err());
         assert!(parse_envelopes("\n").is_err());
     }
 
@@ -3259,6 +3412,12 @@ mod tests {
         let oversized =
             validate_envelope_input_bounds_with_limits("LOG", "abcd\n", 4, 32, 2).unwrap_err();
         assert!(oversized.to_string().contains("4-byte"), "{oversized:#}");
+        assert!(
+            validate_envelope_input_bounds_with_limits("LOG", "a\nabcde", 4, 32, 2)
+                .unwrap_err()
+                .to_string()
+                .contains("4-byte")
+        );
         assert!(
             validate_envelope_input_bounds_with_limits("LOG", "a\nb\n", 8, 32, 1)
                 .unwrap_err()
@@ -4246,11 +4405,14 @@ mod tests {
         repo.commit("valid").unwrap();
         let valid = repo.git(&["rev-parse", "HEAD"]).unwrap().trim().to_owned();
         let id = event_id(&first).unwrap();
-        std::fs::write(
-            dir.path().join(meta::event_path(&id).unwrap()),
-            line(SID_A, 2),
-        )
-        .unwrap();
+        let second = line(SID_A, 2);
+        let reordered = format!("{second}{first}{second}");
+        let reordered_view = format!("{first}{second}{first}");
+        write_snapshot(dir.path(), &reordered, &reordered_view).unwrap();
+        repo.add_all().unwrap();
+        repo.commit("reordered").unwrap();
+        let reordered_commit = repo.git(&["rev-parse", "HEAD"]).unwrap().trim().to_owned();
+        std::fs::write(dir.path().join(meta::event_path(&id).unwrap()), second).unwrap();
         repo.add_all().unwrap();
         repo.commit("swapped").unwrap();
         let swapped = repo.git(&["rev-parse", "HEAD"]).unwrap().trim().to_owned();
@@ -4261,6 +4423,26 @@ mod tests {
             (1, 1)
         );
         let error = validator.validate_local(dir.path(), &swapped).unwrap_err();
+        assert!(error.to_string().contains("event id mismatch"), "{error:#}");
+
+        // Delivery copies a hit into the current sequence, which can move or repeat the event.
+        let mut delivery = DeliveryMaterializer::default();
+        let limit = MAX_MATERIALIZED_BYTES;
+        assert_eq!(
+            delivery
+                .materialize_pair(dir.path(), &valid, limit)
+                .unwrap(),
+            (first.clone(), first),
+        );
+        assert_eq!(
+            delivery
+                .materialize_pair(dir.path(), &reordered_commit, limit)
+                .unwrap(),
+            (reordered, reordered_view),
+        );
+        let error = delivery
+            .materialize_pair(dir.path(), &swapped, limit)
+            .unwrap_err();
         assert!(error.to_string().contains("event id mismatch"), "{error:#}");
     }
 

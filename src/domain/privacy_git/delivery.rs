@@ -231,6 +231,7 @@ impl Delivery {
     pub(super) fn project_snapshot(
         &self,
         snapshot: Snapshot<'_>,
+        materializer: &mut super::super::storage::DeliveryMaterializer,
     ) -> Result<(String, ProjectionReport)> {
         let Snapshot {
             source,
@@ -247,7 +248,7 @@ impl Delivery {
         let started = super::local_prepare::stage();
         let limit = super::super::storage::MAX_MATERIALIZED_BYTES;
         let (log, view) = if metadata.is_session_line() {
-            super::super::storage::materialize_pair_local(source.root(), oid, limit, limit)?
+            materializer.materialize_pair(source.root(), oid, limit)?
         } else {
             (String::new(), String::new())
         };
@@ -429,18 +430,21 @@ mod tests {
             registrations: BTreeMap::from([(session, SessionPrivacy::new(Some(account)).unwrap())]),
         };
         let (commit, _) = delivery
-            .project_snapshot(Snapshot {
-                source: &source,
-                destination: &destination,
-                oid: oid.trim(),
-                commit: None,
-                parents: &[],
-                metadata: &metadata,
-                policy: &PrivacyPolicy::default(),
-                aliases: &mut PathAliasStore::default(),
-                branch: "work",
-                redactor: &Redactor::new(Default::default()),
-            })
+            .project_snapshot(
+                Snapshot {
+                    source: &source,
+                    destination: &destination,
+                    oid: oid.trim(),
+                    commit: None,
+                    parents: &[],
+                    metadata: &metadata,
+                    policy: &PrivacyPolicy::default(),
+                    aliases: &mut PathAliasStore::default(),
+                    branch: "work",
+                    redactor: &Redactor::new(Default::default()),
+                },
+                &mut Default::default(),
+            )
             .unwrap();
         let delivered = meta::read_at_ref_result(&destination, &commit)
             .unwrap()
