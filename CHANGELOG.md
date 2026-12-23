@@ -8,6 +8,14 @@ its [GitHub Release](https://github.com/Einsia/agent-git/releases), and the
 
 ## [Unreleased]
 
+## [0.2.98] - 2026-12-23
+
+### Changed
+
+- `agit cherry-pick` now explains that copied events do not count toward Hub
+  activity. To get credit even for a large conversation, review the original
+  session for sensitive data and push its branch intact.
+
 ## [0.2.97] - 2026-12-23
 
 ### Changed
