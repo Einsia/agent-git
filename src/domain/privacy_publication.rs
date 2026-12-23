@@ -1087,6 +1087,9 @@ impl Projector<'_> {
     fn native_message(&self, record: &Envelope) -> Option<(String, Vec<Value>)> {
         let value = &record.content;
         match record.source.as_str() {
+            "antigravity-cli" | "antigravity-ide" => {
+                crate::adapter::antigravity::publication_message(value)
+            }
             "doubao-work" => crate::adapter::doubao_work::native_message(value),
             "trae" | "trae-cn" => crate::adapter::trae::publication_message(value),
             // Words absorbed into a running turn, as publication reduced the record: only an
@@ -2395,6 +2398,115 @@ mod tests {
     use base64::{Engine as _, engine::general_purpose::STANDARD};
     use crypto_box::SecretKey;
     use serde_json::json;
+    /// Antigravity CLI and IDE steps project prompts, replies, and tool calls into public messages
+    /// while stripping runtime metadata and failing closed on unattributed tool output. Without an
+    /// Antigravity mapping in `native_message`, every step collapses to an omitted `isMeta` record
+    /// and uploaded sessions render with zero turns.
+    #[test]
+    fn antigravity_projection_preserves_conversation_and_fails_closed_on_unattributed_output() {
+        let session = format!("agit-{}", "e".repeat(40));
+        let raw = [
+            json!({
+                "step_index": 0,
+                "source": "USER_EXPLICIT",
+                "type": "USER_INPUT",
+                "status": "DONE",
+                "content": "<USER_REQUEST>\nInspect the cache\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nprivate metadata\n</ADDITIONAL_METADATA>"
+            }),
+            json!({
+                "step_index": 1,
+                "source": "MODEL",
+                "type": "PLANNER_RESPONSE",
+                "status": "ACTIVE",
+                "content": "unfinished draft"
+            }),
+            json!({
+                "step_index": 2,
+                "source": "MODEL",
+                "type": "PLANNER_RESPONSE",
+                "status": "DONE",
+                "content": "Checking the file.",
+                "tool_calls": [{"name": "read_file", "args": {"path": "/work/cache.rs"}}]
+            }),
+            json!({
+                "step_index": 3,
+                "source": "MODEL",
+                "type": "GENERIC",
+                "status": "DONE",
+                "content": "unattributed tool output"
+            }),
+            json!({
+                "step_index": 4,
+                "source": "MODEL",
+                "type": "SYSTEM_MESSAGE",
+                "status": "DONE",
+                "content": "internal notice"
+            }),
+        ]
+        .into_iter()
+        .map(|row| row.to_string())
+        .collect::<Vec<_>>()
+        .join("\n")
+            + "\n";
+
+        for runtime in ["antigravity-cli", "antigravity-ide"] {
+            let log = transcript::wrap_lines(&raw, runtime, &session);
+            let projection = project_session(
+                &PrivacyPolicy::default(),
+                &mut PathAliasStore::default(),
+                None,
+                &log,
+                &log,
+                &Meta::new(session.clone(), runtime.into(), String::new()),
+                &Redactor::new(Default::default()),
+            )
+            .unwrap();
+            assert!(!projection.log().contains("private metadata"), "{runtime}");
+            assert!(!projection.log().contains("unfinished draft"), "{runtime}");
+            assert!(!projection.log().contains("internal notice"), "{runtime}");
+            assert!(
+                !projection.log().contains("unattributed tool output"),
+                "{runtime}"
+            );
+
+            let records = storage::parse_envelopes(projection.log()).unwrap();
+            assert_eq!(records[0].content["type"], "user", "{runtime}");
+            assert_eq!(records[0].content["isMeta"], Value::Null, "{runtime}");
+            assert_eq!(
+                records[0].content["message"]["content"][0]["text"], "Inspect the cache",
+                "{runtime}"
+            );
+
+            assert_eq!(records[1].content["isMeta"], true, "{runtime}");
+
+            assert_eq!(records[2].content["type"], "assistant", "{runtime}");
+            assert_eq!(
+                records[2].content["message"]["content"][0]["text"], "Checking the file.",
+                "{runtime}"
+            );
+            assert_eq!(
+                records[2].content["message"]["content"][1]["type"], "tool_use",
+                "{runtime}"
+            );
+            assert_eq!(
+                records[2].content["message"]["content"][1]["name"], "read_file",
+                "{runtime}"
+            );
+
+            assert_eq!(
+                records[3].content["message"]["content"][0]["type"], "tool_result",
+                "{runtime}"
+            );
+            assert_eq!(
+                records[3].content["message"]["content"][0]["content"],
+                Omission::ToolSource.text(),
+                "{runtime}"
+            );
+
+            assert_eq!(records[4].content["isMeta"], true, "{runtime}");
+        }
+    }
+
     /// Projection carries the person's text without copying private native metadata.
     #[test]
     fn doubao_projection_keeps_user_text_without_private_ext() {

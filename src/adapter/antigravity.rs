@@ -153,6 +153,69 @@ pub(crate) fn user_request(content: &str) -> Option<&str> {
         .map(|(text, _)| text)
 }
 
+/// An Antigravity step projected into privacy-publication message blocks.
+///
+/// Only finished conversation steps enter publication; user prompts are stripped to their
+/// `<USER_REQUEST>` body so runtime metadata cannot bypass publication filtering.
+#[cfg(feature = "cli")]
+pub(crate) fn publication_message(value: &Value) -> Option<(String, Vec<Value>)> {
+    if !native_step(value) || value["status"] != "DONE" {
+        return None;
+    }
+    let content = value["content"].as_str();
+    match (value["source"].as_str()?, value["type"].as_str()?) {
+        ("USER_EXPLICIT", "USER_INPUT") => {
+            let prompt = user_request(content?)?;
+            (!prompt.is_empty()).then(|| {
+                (
+                    "user".into(),
+                    vec![serde_json::json!({"type": "text", "text": prompt})],
+                )
+            })
+        }
+        ("MODEL", "PLANNER_RESPONSE") => {
+            let mut blocks = Vec::new();
+            if let Some(body) = content.filter(|body| !body.is_empty()) {
+                blocks.push(serde_json::json!({"type": "text", "text": body}));
+            }
+            if let Some(calls) = value["tool_calls"].as_array() {
+                for call in calls {
+                    let Some(name) = call["name"].as_str() else {
+                        continue;
+                    };
+                    let Some(args) = call.get("args") else {
+                        continue;
+                    };
+                    let input = args
+                        .as_str()
+                        .and_then(|text| serde_json::from_str(text).ok())
+                        .unwrap_or_else(|| args.clone());
+                    blocks.push(serde_json::json!({
+                        "type": "tool_use",
+                        "id": "",
+                        "name": name,
+                        "input": input,
+                    }));
+                }
+            }
+            (!blocks.is_empty()).then(|| ("assistant".into(), blocks))
+        }
+        ("MODEL", "GENERIC") => {
+            let output = content?;
+            Some((
+                "user".into(),
+                vec![serde_json::json!({
+                    "type": "tool_result",
+                    "tool_use_id": "",
+                    "content": output,
+                    "is_error": false,
+                })],
+            ))
+        }
+        _ => None,
+    }
+}
+
 pub(crate) fn parse_steps(text: &str, runtime: &str) -> Result<Session> {
     let mut events = Vec::new();
     let mut awaiting_reply = false;
