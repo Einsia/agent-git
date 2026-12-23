@@ -660,7 +660,28 @@ pub(crate) fn assert_encrypted_publication_activity(
 fn oversized_contributions_continue_inside_the_commit_without_repeating_tools_or_context() {
     let temp = tempfile::tempdir().unwrap();
     let repo = Repo::init(temp.path()).unwrap();
+    // A view must not earn credit before or after the source arrives. Use a local
+    // record as well, so filtering foreign session IDs alone cannot pass the test.
+    let mut view = Meta::new(
+        format!("agit-{}", "d".repeat(40)),
+        "claude-code".into(),
+        String::new(),
+    );
+    view.kind = meta::Kind::View;
     let sid = format!("agit-{}", "c".repeat(40));
+    let picked =
+        record(&view.session, "user", "Copied context") + &record(&sid, "user", "New request");
+    storage::write_snapshot(repo.root(), &picked, &picked).unwrap();
+    meta::write(repo.root(), &view).unwrap();
+    commit(&repo, "alice", "2026-10-01T00:00:00Z");
+    assert!(
+        read(&repo, &mut Fixed::default(), &query())
+            .unwrap()
+            .contributions
+            .is_empty()
+    );
+    repo.git(&["checkout", "--orphan", "original"]).unwrap();
+    repo.git(&["rm", "-rf", "session"]).unwrap();
     let mut log = record(&sid, "user", &"Historical evidence. ".repeat(450_000));
     save(
         &repo,
@@ -677,7 +698,7 @@ fn oversized_contributions_continue_inside_the_commit_without_repeating_tools_or
         &format!(
             "{}\n",
             json!({"type":"user","message":{"role":"user","content":[
-                {"type":"tool_result","tool_use_id":"large","content":"x".repeat(9 * 1024 * 1024)}
+                {"type":"tool_result","tool_use_id":"large","content":"x".repeat(24 * 1024 * 1024)}
             ]}})
         ),
         "claude-code",
@@ -695,6 +716,7 @@ fn oversized_contributions_continue_inside_the_commit_without_repeating_tools_or
     );
     let answer = "Long answer. ".repeat(30_000);
     log += &record(&sid, "assistant", &answer);
+    assert!(log.len() > crate::domain::privacy_publication::MAX_INPUT_BYTES);
     save(
         &repo,
         &log,

@@ -846,6 +846,13 @@ lands; agit enforces that and the agent cannot get around it.
 agit cherry-pick try-ratelimit#3..#4 -m "take the uid rename over"
 ```
 
+A pick copies context, not activity. Publishing the picks alone leaves the original
+conversation out of Hub activity. For a large conversation, use a current CLI and push
+the original branch intact (`agit push alice/payments@try-ratelimit`). Standard plain
+push stores events separately and does not require the conversation to fit in an
+encrypted snapshot. Review the original for sensitive data before publishing: repository
+readers can read plain sessions. Existing picks do not count again when the source lands.
+
 **Take a bad conclusion out of the context**:
 
 ```sh

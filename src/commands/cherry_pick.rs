@@ -161,6 +161,9 @@ pub fn run(args: Args) -> CmdResult {
         lines.len(),
         &commit[..9.min(commit.len())]
     ));
+    ui::hint(
+        "Picked events do not count toward activity. For Hub activity, review and push the original session branch, even for a large conversation.",
+    );
     Ok(ExitCode::Ok)
 }
 
