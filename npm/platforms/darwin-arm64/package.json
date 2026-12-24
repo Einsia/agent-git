@@ -1,6 +1,6 @@
 {
   "name": "@einsia/agent-git-darwin-arm64",
-  "version": "0.2.98",
+  "version": "0.2.99",
   "description": "Prebuilt agit CLI binary (darwin arm64) — platform package for @einsia/agent-git.",
   "license": "MIT",
   "os": [

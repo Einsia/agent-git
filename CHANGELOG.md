@@ -8,6 +8,17 @@ its [GitHub Release](https://github.com/Einsia/agent-git/releases), and the
 
 ## [Unreleased]
 
+## [0.2.99] - 2026-12-24
+
+### Fixed
+
+- Publishing a Codex session now keeps your text and images when Codex adds
+  formatting markers around images. To restore missing messages in an
+  unencrypted session, resume it on the original device and send a follow-up.
+  Let automatic upload finish or commit and push the new turn to the same branch.
+- Windows CI now retries Rust toolchain setup and locked dependency downloads
+  from an alternate source if the preferred source is unavailable.
+
 ## [0.2.98] - 2026-12-23
 
 ### Changed
