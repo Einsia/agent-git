@@ -341,6 +341,50 @@ fn codex_user(text: &str, kinds: Option<&[&str]>) -> Value {
     codex("response_item", payload)
 }
 
+/// Captured local-image turns with the sample path normalized and the wrapper kinds from
+/// the reported writer. A role-only filter leaks the path; a record-wide veto loses the prompt.
+#[test]
+fn codex_keeps_user_items_and_their_aligned_metadata_only() {
+    const META: &str = "internal_chat_message_metadata_passthrough";
+    for (index, line) in include_str!("../../tests/fixtures/codex-image-prompts.jsonl")
+        .lines()
+        .enumerate()
+    {
+        let mut raw: Value = serde_json::from_str(line).unwrap();
+        let kept = published("codex", &raw).unwrap();
+        let blocks = kept["payload"]["content"].as_array().unwrap();
+        assert_eq!(blocks.len(), index + 2);
+        assert_eq!(blocks[0]["text"], "inspect @probe.py");
+        for (i, image) in blocks[1..].iter().enumerate() {
+            assert_eq!(image, &raw["payload"]["content"][2 + 3 * i]);
+            assert_eq!(
+                kept["payload"][META]["content_item_kinds"][i + 1],
+                "user.image"
+            );
+        }
+        assert_republishes("codex", &kept);
+        raw["payload"]["content"][2]["image_url"] = json!("file:///private/screen.png");
+        let fallback = published("codex", &raw).unwrap();
+        assert_eq!(fallback["payload"]["content"][1]["text"], "[image omitted]");
+        assert_republishes("codex", &fallback);
+    }
+    let mut mixed = codex_user(
+        "inspect",
+        Some(&["user.text", "future.context", "agents_md.instructions"]),
+    );
+    mixed["payload"]["content"].as_array_mut().unwrap().extend([
+        json!({"type":"input_text","text":"private"}),
+        json!({"type":"input_text","text":AGENTS_MD}),
+    ]);
+    mixed["payload"][META]["content_item_metadata"] =
+        json!([{"provenance":{"type":"user"}},"private",AGENTS_MD]);
+    let mut expected = codex_user("inspect", Some(&["user.text"]));
+    expected["payload"][META]["content_item_metadata"] = json!([{"provenance":{"type":"user"}}]);
+    assert_eq!(published("codex", &mixed), Some(expected));
+    mixed["payload"][META]["content_item_kinds"] = json!(["user.text"]);
+    assert_eq!(published("codex", &mixed), None);
+}
+
 /// Codex files the project and global AGENTS.md and the environment context as user-role
 /// messages. Only a message its provenance marks as the person's own input is published.
 #[test]

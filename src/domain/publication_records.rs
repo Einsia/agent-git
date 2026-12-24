@@ -874,7 +874,7 @@ fn codex(record: &Map<String, Value>) -> Option<Value> {
         "response_item" => match kind? {
             "message" => match payload.get("role").and_then(Value::as_str)? {
                 "assistant" => true,
-                "user" => codex_typed_by_person(payload),
+                "user" => return codex_user_message(record, payload),
                 _ => false,
             },
             "function_call_output" | "custom_tool_call_output" | "local_shell_call_output" => {
@@ -1008,24 +1008,64 @@ fn codex_stub(record: &Map<String, Value>, kind: &str, payload: Value) -> Value 
     Value::Object(stub)
 }
 
-/// Whether every content item of a Codex user-role message is marked as the person's own input.
-fn codex_typed_by_person(payload: &Map<String, Value>) -> bool {
-    let Some(kinds) = payload
-        .get("internal_chat_message_metadata_passthrough")
-        .and_then(|metadata| metadata.get("content_item_kinds"))
+/// Provenance is positional. Wrappers, injected context and unknown kinds cannot vouch for
+/// their own content, but do not invalidate a neighbouring item with explicit user provenance.
+fn codex_user_message(record: &Map<String, Value>, payload: &Map<String, Value>) -> Option<Value> {
+    const META: &str = "internal_chat_message_metadata_passthrough";
+    let metadata = payload.get(META)?.as_object()?;
+    let kinds = metadata.get("content_item_kinds")?.as_array()?;
+    let items = payload.get("content")?.as_array()?;
+    let user = |kind: &Value| kind.as_str().is_some_and(|s| s.starts_with("user."));
+    if kinds.len() != items.len() || !kinds.iter().any(user) {
+        return None;
+    }
+    let mut kept = Value::Object(record.clone());
+    let mut content = Vec::new();
+    let mut marks = Vec::new();
+    let mut details = Vec::new();
+    let per_item = metadata
+        .get("content_item_metadata")
         .and_then(Value::as_array)
-    else {
-        return false;
-    };
-    let items = payload
-        .get("content")
-        .and_then(Value::as_array)
-        .map_or(0, Vec::len);
-    !kinds.is_empty()
-        && kinds.len() == items
-        && kinds
-            .iter()
-            .all(|kind| kind.as_str().is_some_and(|kind| kind.starts_with("user.")))
+        .filter(|array| array.len() == items.len());
+    for (i, kind) in kinds.iter().enumerate() {
+        if !user(kind) {
+            continue;
+        }
+        let item = &mut kept["payload"]["content"][i];
+        if kind == "user.image" && !codex_inline_image(item) {
+            content.push(serde_json::json!({"type":"input_text","text":"[image omitted]"}));
+            marks.push(Value::from("user.text"));
+        } else {
+            content.push(item.take());
+            marks.push(kind.clone());
+        }
+        if let Some(array) = per_item {
+            details.push(array[i].clone());
+        }
+    }
+    kept["payload"]["content"] = Value::Array(content);
+    let meta = kept["payload"][META].as_object_mut()?;
+    meta.insert("content_item_kinds".into(), Value::Array(marks));
+    if per_item.is_some() {
+        meta.insert("content_item_metadata".into(), Value::Array(details));
+    } else {
+        meta.remove("content_item_metadata");
+    }
+    Some(kept)
+}
+
+fn codex_inline_image(item: &Value) -> bool {
+    item["type"] == "input_image"
+        && item["image_url"]
+            .as_str()
+            .and_then(|url| url.strip_prefix("data:")?.split_once(";base64,"))
+            .is_some_and(|(mime, data)| {
+                matches!(
+                    mime,
+                    "image/png" | "image/jpeg" | "image/gif" | "image/webp"
+                ) && crate::domain::privacy::detector::verified_media(mime, data)
+                    && crate::domain::privacy::detector::media::valid_image(data)
+            })
 }
 
 // ---- OpenCode -------------------------------------------------------------------------------

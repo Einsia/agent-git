@@ -3921,7 +3921,7 @@ mod tests {
         );
     }
 
-    /// A WorkBuddy request an earlier publication rule withheld is published on the session's next
+    /// Requests an earlier publication rule withheld are published on the session's next
     /// push. The public copy of the parent keeps fewer of the records the two snapshots share than
     /// today's rule keeps, so none of that copy's lines are reused for the shared part and each
     /// record there is decided again; the reply it did publish goes out as it was. A publication
@@ -3935,9 +3935,9 @@ mod tests {
         std::fs::create_dir_all(&root).unwrap();
         git(&root, &["init", "-q"]);
         let session = format!("agit-{}", "b".repeat(40));
-        let line = |content: serde_json::Value| {
+        let line = |source: &str, content: serde_json::Value| {
             storage::envelope_line(&Envelope {
-                source: "workbuddy".into(),
+                source: source.into(),
                 session_id: session.clone(),
                 object_hash: crate::domain::transcript::object_hash(&content),
                 content,
@@ -3945,11 +3945,13 @@ mod tests {
         };
         let asked = |request: &str| {
             line(
+                "workbuddy",
                 json!({"type":"message","role":"user","content":[{"type":"input_text",
                 "text":format!("<system-reminder>rules</system-reminder><user_query>{request}</user_query>")}]}),
             )
         };
         let replied = line(
+            "workbuddy",
             json!({"type":"message","role":"assistant","content":[{"type":"output_text","text":"Done."}]}),
         );
         let snapshot = |name: &str, parents: &[&str], log: &[String]| {
@@ -3992,11 +3994,27 @@ mod tests {
             git(&root, &args)
         };
         let first = asked("Build a desk.");
-        let parent = snapshot("parent", &[], &[first.clone(), replied.clone()]);
+        let image: serde_json::Value = serde_json::from_str(
+            include_str!("../../../tests/fixtures/codex-image-prompts.jsonl")
+                .lines()
+                .next()
+                .unwrap(),
+        )
+        .unwrap();
+        let recovered = line(
+            "codex",
+            crate::domain::publication_records::published("codex", &image).unwrap(),
+        );
+        let omitted = line("codex", image);
+        let parent = snapshot(
+            "parent",
+            &[],
+            &[first.clone(), omitted.clone(), replied.clone()],
+        );
         let child = snapshot(
             "child",
             &[&parent],
-            &[first, replied.clone(), asked("Add a chart.")],
+            &[first, omitted, replied.clone(), asked("Add a chart.")],
         );
         // What the earlier rule published for the parent: the reply alone.
         let public = snapshot("public", &[], &[replied.clone()]);
@@ -4006,7 +4024,7 @@ mod tests {
         let published = Published {
             ids: [reply.clone()].into_iter().collect(),
             prefix: Some(Prefix {
-                source_lines: 2,
+                source_lines: 3,
                 public: vec![reply],
                 holder: &source,
                 objects: &objects,
@@ -4035,6 +4053,10 @@ mod tests {
             "{log}"
         );
         assert!(!log.contains("rules"), "{log}");
+        let lines: Vec<_> = log.lines().collect();
+        assert_eq!(lines.len(), 4);
+        assert_eq!(lines[1], recovered.trim_end());
+        assert_eq!(lines[2], replied.trim_end());
     }
 
     /// A long session's snapshot lists every event object it holds, where its listing is longer
