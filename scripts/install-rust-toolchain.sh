@@ -8,9 +8,14 @@ set -euo pipefail
 official=https://static.rust-lang.org
 servers=("${RUSTUP_DIST_SERVER:-$official}")
 [ "${servers[0]}" != "$official" ] && servers+=("$official")
+if [ "${AGIT_ARTIFACT_TARGET:-}" = x86_64-pc-windows-msvc ] && [ "${servers[0]}" = "$official" ]; then
+    servers+=(https://rsproxy.cn)
+fi
 for server in "${servers[@]}"; do
+    export RUSTUP_DIST_SERVER="$server"
     for attempt in 1 2 3; do
-        if RUSTUP_DIST_SERVER="$server" rustup toolchain install --no-self-update; then
+        if rustup toolchain install --no-self-update &&
+            { [ "${AGIT_ARTIFACT_TARGET:-}" != x86_64-pc-windows-msvc ] || rustup target add "$AGIT_ARTIFACT_TARGET"; }; then
             exit 0
         fi
         [ "$attempt" -lt 3 ] && sleep $((attempt * 15))

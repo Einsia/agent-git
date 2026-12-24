@@ -13,8 +13,6 @@ $shortSha = $env:AGIT_BUILD_SHA.Substring(0, 12)
 $env:AGIT_BUILD_VERSION = "$version-$env:AGIT_RELEASE_CHANNEL+$shortSha"
 $target = 'x86_64-pc-windows-msvc'
 $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS = '-Ctarget-feature=+crt-static'
-& rustup target add $target
-if ($LASTEXITCODE -ne 0) { throw 'Rust target installation failed' }
 foreach ($tool in @('git', 'bundledLfs')) {
     & node scripts/prepare-windows-test-tools.mjs . $tool
     if ($LASTEXITCODE -ne 0) { throw "Git runtime download failed: $tool" }
