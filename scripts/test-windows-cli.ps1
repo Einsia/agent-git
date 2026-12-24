@@ -23,8 +23,6 @@ if (-not (Get-Command sh.exe -CommandType Application -ErrorAction SilentlyConti
 if ($LASTEXITCODE -ne 0) { throw 'Windows PowerShell host verification failed' }
 $target = 'x86_64-pc-windows-msvc'
 $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS = '-Ctarget-feature=+crt-static'
-& rustup target add $target
-if ($LASTEXITCODE -ne 0) { throw 'Rust target installation failed' }
 $testBin = Join-Path $PWD '.cache/test-bin'
 & (Join-Path $PSScriptRoot 'install-windows-nextest.ps1') -Destination $testBin -CacheDirectory (Join-Path $PWD '.cache/test-nextest') -RequireCachedArchive:$RequireCachedTools
 & (Join-Path $PSScriptRoot 'install-test-lfs.ps1') -Destination $testBin -CacheDirectory (Join-Path $PWD '.cache/test-lfs') -RequireCachedArchive:$RequireCachedTools
