@@ -30,6 +30,7 @@ pub mod identity;
 mod json_response;
 pub mod privacy;
 pub(crate) mod project_publication;
+pub(crate) mod rc_projects;
 /// Session reuse receipts that `agit run` sends when it starts from a session.
 pub mod reuse;
 pub(crate) mod transport;

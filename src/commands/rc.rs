@@ -6,6 +6,7 @@
 //! next step is a bug (see the CLI conventions in `commands/mod.rs`).
 
 mod here;
+mod projects;
 mod sources;
 
 use super::CmdResult;
@@ -24,6 +25,8 @@ pub struct Args {
 pub enum Action {
     /// Register and inspect native runtime homes on this device.
     Sources(sources::SourceArgs),
+    /// Use Hub collaboration projects with your signed-in account. Returns JSON.
+    Project(projects::Args),
     /// Carry transport packets for the supervising daemon.
     #[command(hide = true)]
     Tunnel,
@@ -229,6 +232,7 @@ pub fn run(args: Args) -> CmdResult {
     crate::rc::select_local_authority();
     match args.action {
         Action::Sources(a) => sources::run(a),
+        Action::Project(a) => projects::run(a),
         Action::Tunnel => {
             let rt = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
@@ -1335,6 +1339,7 @@ mod tests {
             vec!["x", "start"],
             vec!["x", "start", "--detach"],
             vec!["x", "start", "--name", "laptop"],
+            vec!["x", "project", "list"],
             vec!["x", "status"],
             vec!["x", "stop"],
             vec!["x", "list"],
@@ -1344,6 +1349,49 @@ mod tests {
                 Probe::try_parse_from(&argv).is_ok(),
                 "failed to parse {argv:?}"
             );
+        }
+    }
+
+    /// A missing consent flag must fail during parsing, before any authenticated request.
+    #[test]
+    fn project_writes_require_explicit_consent() {
+        let id = "018f47cb-60ff-7e31-aec9-02d2e39d3116";
+        for (mut args, flag) in [
+            (
+                vec!["x", "project", "reserve", id, id],
+                "--share-with-project",
+            ),
+            (
+                vec![
+                    "x",
+                    "project",
+                    "import",
+                    id,
+                    "agent",
+                    "session",
+                    "--expected-version",
+                    "1",
+                ],
+                "--acknowledge-topic-invalidation",
+            ),
+            (
+                vec![
+                    "x",
+                    "project",
+                    "move",
+                    id,
+                    id,
+                    "--epoch",
+                    "1",
+                    "--expected-version",
+                    "1",
+                ],
+                "--acknowledge-topic-invalidation",
+            ),
+        ] {
+            assert!(Probe::try_parse_from(&args).is_err());
+            args.push(flag);
+            assert!(Probe::try_parse_from(&args).is_ok(), "{args:?}");
         }
     }
 

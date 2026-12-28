@@ -311,6 +311,28 @@ mod tests {
 
     #[test]
     fn values_are_whitelisted_instead_of_redacted_after_capture() {
+        let id = "018f47cb-60ff-7e31-aec9-02d2e39d3116";
+        let sent = capture(&[
+            "agit",
+            "rc",
+            "project",
+            "send",
+            id,
+            "1",
+            id,
+            "private-canary",
+            "--request-access",
+        ]);
+        assert_eq!(sent["command_path"], "rc project send");
+        for key in [
+            "arg_session",
+            "arg_epoch",
+            "arg_request_id",
+            "arg_message",
+            "arg_request_access",
+        ] {
+            assert!(sent.get(key).is_none());
+        }
         let bundle = capture(&[
             "agit",
             "import",

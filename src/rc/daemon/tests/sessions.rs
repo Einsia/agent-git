@@ -692,6 +692,82 @@ fn session_start_idempotency_is_an_explicit_per_socket_feature() {
     assert_eq!(data["retryable"], false);
 }
 
+/// A Hub reservation must govern both the live launch and the durable response to a retry.
+#[cfg(unix)]
+#[test]
+fn a_reserved_owner_start_replays_from_disk_without_launching_again() {
+    if crate::rc::in_isolated_test(
+        "rc::daemon::tests::sessions::a_reserved_owner_start_replays_from_disk_without_launching_again",
+    ) {
+        return;
+    }
+    use std::os::unix::fs::PermissionsExt;
+    let home = tempfile::tempdir().unwrap();
+    // Capture revalidation runs on a blocking worker. Set its home in the isolated child before Tokio starts.
+    unsafe {
+        std::env::set_var("AGIT_HOME", home.path().join("agit"));
+    }
+    crate::rc::select_local_authority();
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async {
+            let stub = home.path().join("stub-harness");
+            std::fs::write(&stub, "#!/bin/sh\nexec cat\n").unwrap();
+            std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let _program = crate::rc::harness::proc::override_harness_program(
+                stub.to_string_lossy().into_owned(),
+            );
+            let workspace = crate::rc::endpoint::WORKSPACE;
+            let owner = claim("owner", workspace);
+            let logical = crate::domain::meta::mint_session_id();
+            let start = uuid::Uuid::new_v4().to_string();
+            let params: SessionStart = serde_json::from_value(serde_json::json!({
+                "start_id":start, "session_id":logical, "workspace_id":workspace,
+                "project_id":"project-a", "runtime":"claude-code", "permission_mode":"plan"
+            }))
+            .unwrap();
+            let (frames, _rx) = mpsc::channel(64);
+            let configure = |state: &mut Daemon| {
+                state.opts.local_owner = true;
+                state
+                    .mirror
+                    .bind(workspace, "project-a", home.path())
+                    .unwrap();
+                set_connection_features(&state.settlement, 1, true, true);
+                state
+                    .settlement
+                    .send_modify(|lease| lease.local_owner = true);
+            };
+            let daemon = rpc_test_daemon(HashMap::new(), Roster::default());
+            let mut state = daemon.lock().await;
+            configure(&mut state);
+            let first = state
+                .start_session(params.clone(), &owner, &frames)
+                .await
+                .unwrap();
+            assert_eq!(first["session"]["session_id"], logical);
+            assert!(state.sessions.contains_key(&logical));
+            drop(state);
+            drop(daemon);
+            std::fs::remove_file(stub).unwrap();
+            let saved = Roster::load();
+            assert_eq!(
+                saved.starts[&start].spec.session_id.as_ref(),
+                Some(&logical)
+            );
+            let restarted = rpc_test_daemon(HashMap::new(), saved);
+            let mut state = restarted.lock().await;
+            configure(&mut state);
+            assert_eq!(
+                state.start_session(params, &owner, &frames).await.unwrap(),
+                first
+            );
+            assert!(state.sessions.is_empty());
+        });
+}
+
 #[tokio::test]
 async fn start_session_replays_display_changes_but_requires_authority_for_a_saved_loose_mode() {
     let start_id = "018f47cb-60ff-7e31-aec9-02d2e39d3114";
@@ -728,6 +804,7 @@ async fn start_session_replays_display_changes_but_requires_authority_for_a_save
         start_id.into(),
         roster::StartIntent {
             spec: roster::StartSpec {
+                session_id: None,
                 effort: None,
                 model: None,
                 workspace_id: "ws-a".into(),
@@ -754,6 +831,7 @@ async fn start_session_replays_display_changes_but_requires_authority_for_a_save
     let replayed = state
         .start_session(
             SessionStart {
+                session_id: None,
                 effort: None,
                 model: None,
                 start_id: Some(start_id.into()),
@@ -778,6 +856,43 @@ async fn start_session_replays_display_changes_but_requires_authority_for_a_save
         serde_json::from_value::<SessionStartResult>(replayed).unwrap(),
         expected
     );
+    let logical = crate::domain::meta::mint_session_id();
+    let owner = claim("owner", "local-owner");
+    state.opts.local_owner = true;
+    let mut reserved: SessionStart = serde_json::from_value(serde_json::json!({
+        "start_id":start_id, "workspace_id":"local-owner", "project_id":"project-a",
+        "runtime":"codex","session_id":logical,"prompt":"inspect","agent":"fixture/test"
+    }))
+    .unwrap();
+    let intent = state.roster.starts.get_mut(start_id).unwrap();
+    intent.spec.workspace_id = owner.workspace_id.clone();
+    intent.spec.session_id = Some(logical.clone());
+    let roster::StartState::Completed { result } = &mut intent.state else {
+        unreachable!()
+    };
+    result.session.session_id = logical.clone();
+    result.session.workspace_id = owner.workspace_id.clone();
+    let frames_guard = crate::rc::authority::Guard::default();
+    let mut check = |input: SessionStart, caller: &crate::protocol::CallerClaim| {
+        state.prepare_start_session(input, caller, &frames, &frames_guard)
+    };
+    assert!(check(reserved.clone(), &claim("operator", "local-owner")).is_err());
+    assert!(
+        matches!(check(reserved.clone(),&owner), Ok(SessionOpening::Ready(value)) if value["session"]["session_id"] == logical)
+    );
+    let mut other = reserved.clone();
+    other.start_id = Some(uuid::Uuid::new_v4().to_string());
+    assert!(check(other, &owner).is_err());
+    reserved.session_id = Some(crate::domain::meta::mint_session_id());
+    assert!(check(reserved, &owner).is_err());
+    state.opts.local_owner = false;
+    state
+        .roster
+        .starts
+        .get_mut(start_id)
+        .unwrap()
+        .spec
+        .session_id = None;
     // A completed start is still the same permission decision; its durable result cannot be
     // used by an operator to skip the narrowly scoped launch authorization.
     let intent = state.roster.starts.get_mut(start_id).unwrap();
@@ -855,6 +970,7 @@ fn a_prewrite_failure_before_launch_releases_the_start_reservation() {
                 let error = state
                     .start_session(
                         SessionStart {
+                            session_id: None,
                             effort: None,
                             model: None,
                             start_id: Some(start_id.into()),
@@ -964,6 +1080,7 @@ fn a_missing_harness_binary_releases_the_start_reservation_for_a_retry() {
                 set_connection_features(&state.settlement, 1, false, true);
 
                 let params = || SessionStart {
+                    session_id: None,
                     effort: None,
                     model: None,
                     start_id: Some(start_id.into()),
@@ -1089,6 +1206,7 @@ fn a_harness_binary_without_an_execute_bit_releases_the_start_reservation_for_a_
                 set_connection_features(&state.settlement, 1, false, true);
 
                 let params = || SessionStart {
+                    session_id: None,
                     effort: None,
                     model: None,
                     start_id: Some(start_id.into()),
@@ -1270,6 +1388,7 @@ fn a_launch_that_crossed_os_spawn_keeps_the_start_pending_for_inspection() {
                 set_connection_features(&state.settlement, 1, false, true);
 
                 let params = || SessionStart {
+                    session_id: None,
                     effort: None,
                     model: None,
                     start_id: Some(start_id.into()),
@@ -3454,6 +3573,7 @@ fn a_colleague_starts_in_the_default_and_resumes_in_the_owners_mode() {
                             .all(|mode| modes.contains(mode))
                     );
                     let start = |mode: Option<M>| SessionStart {
+                        session_id: None,
                         effort: None,
                         model: None,
                         start_id: None,
@@ -3689,6 +3809,7 @@ fn a_shared_project_starts_only_a_group_members_claude_code_session() {
                 state.mirror.bind("ws-a", "project-a", &cwd).unwrap();
                 let (frames, _frames_rx) = mpsc::channel(1);
                 let start = |runtime: &str, origin: Option<&str>| SessionStart {
+                    session_id: None,
                     effort: None,
                     model: None,
                     start_id: None,
@@ -3837,6 +3958,7 @@ async fn a_start_key_retried_with_another_origin_conflicts() {
             start_id.into(),
             roster::StartIntent {
                 spec: roster::StartSpec {
+                    session_id: None,
                     effort: None,
                     model: None,
                     workspace_id: "ws-a".into(),
@@ -3870,6 +3992,7 @@ async fn a_start_key_retried_with_another_origin_conflicts() {
         for retried in [false, true] {
             let outcome = state.prepare_start_session(
                 SessionStart {
+                    session_id: None,
                     effort: None,
                     model: None,
                     start_id: Some(start_id.into()),

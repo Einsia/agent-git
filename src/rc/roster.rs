@@ -128,6 +128,9 @@ impl Entry {
 /// first turn it receives.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StartSpec {
+    /// A fresh logical ID reserved by the Hub for a direct owner launch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
     /// Explicit model selection is part of the immutable launch intent.
@@ -154,7 +157,8 @@ pub struct StartSpec {
 
 impl StartSpec {
     pub(crate) fn same_launch_as(&self, other: &Self) -> bool {
-        self.effort == other.effort
+        self.session_id == other.session_id
+            && self.effort == other.effort
             && self.model == other.model
             && self.workspace_id == other.workspace_id
             && self.project_id == other.project_id
@@ -596,6 +600,16 @@ impl Roster {
         }
         self.sessions.insert(logical_id.to_string(), entry);
         Ok(())
+    }
+
+    pub(crate) fn contains_logical_id(&self, id: &str) -> bool {
+        self.sessions.contains_key(id)
+            || self.observed.contains(id)
+            || self.captures.contains_key(id)
+            || self.starts.values().any(|intent| match &intent.state {
+                StartState::Pending { session } => session.session_id == id,
+                StartState::Completed { result } => result.session.session_id == id,
+            })
     }
 
     pub fn get(&self, logical_id: &str) -> Option<&Entry> {
@@ -1602,6 +1616,7 @@ mod tests {
 
     fn start_spec() -> StartSpec {
         StartSpec {
+            session_id: None,
             effort: None,
             model: None,
             workspace_id: "ws-1".into(),
