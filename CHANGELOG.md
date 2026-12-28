@@ -8,6 +8,15 @@ its [GitHub Release](https://github.com/Einsia/agent-git/releases), and the
 
 ## [Unreleased]
 
+## [0.2.100] - 2026-12-29
+
+### Added
+
+- Use `agit rc project` to manage project members and invitations, import
+  archives, move and publish sessions, send input, and check receipts.
+- Remote Control can start a local session with the ID reserved by the Hub,
+  so retries keep the same session ID.
+
 ## [0.2.99] - 2026-12-24
 
 ### Fixed
