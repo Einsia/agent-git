@@ -1290,6 +1290,34 @@ impl Daemon {
         }
         let start_id =
             negotiated_start_id(self.start_idempotency_feature(), p.start_id.as_deref())?;
+        if let Some(id) = &p.session_id {
+            if !self.opts.local_owner
+                || !caller.is_owner()
+                || caller.workspace_id != crate::rc::endpoint::WORKSPACE
+                || p.workspace_id != caller.workspace_id
+                || start_id.is_none()
+                || !crate::domain::meta::is_bare_id(id)
+            {
+                return Err(RpcError::new(
+                    ErrorCode::MalformedFrame,
+                    "a reserved session_id requires a keyed local owner launch and a canonical logical ID",
+                ));
+            }
+            if self.roster.history_lost || self.roster.start_history_lost {
+                return Err(lost_start_history_error());
+            }
+            if !self
+                .roster
+                .starts
+                .contains_key(start_id.as_deref().unwrap_or_default())
+                && (self.roster.contains_logical_id(id)
+                    || self.sessions.contains_key(id)
+                    || self.opening_sessions.contains_key(id)
+                    || self.archive_recovering.contains_key(id))
+            {
+                return Err(conflicting_start_error());
+            }
+        }
         let mut p = p;
         if self.opts.local_owner
             && p.agent.is_none()
@@ -1349,6 +1377,7 @@ impl Daemon {
             && let Some(intent) = self.roster.starts.get(start_id).cloned()
         {
             let retry_spec = roster::StartSpec {
+                session_id: p.session_id.clone(),
                 effort: p.effort.clone(),
                 model: p.model.clone(),
                 workspace_id: p.workspace_id.clone(),
@@ -1424,7 +1453,10 @@ impl Daemon {
         // The daemon mutex keeps the checked binding and the prepared launch path consistent.
         authority.check_project(&p.project_id, &cwd)?;
 
-        let session_id = crate::domain::meta::mint_session_id();
+        let session_id = p
+            .session_id
+            .clone()
+            .unwrap_or_else(crate::domain::meta::mint_session_id);
         // Judge that this runtime can really express it too. Launching with a mode it cannot
         // express gives the user a session that believes it is in `plan` and writes whatever it
         // likes.
@@ -1490,6 +1522,7 @@ impl Daemon {
         };
 
         let start_spec = roster::StartSpec {
+            session_id: p.session_id.clone(),
             effort: p.effort.clone(),
             model: p.model.clone(),
             workspace_id: p.workspace_id.clone(),

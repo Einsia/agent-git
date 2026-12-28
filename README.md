@@ -110,6 +110,17 @@ Windows x64 packages include the native peer RC daemon. On Windows, Linux and ma
 account to control it from Workspaces. Windows owner RPC uses a local named pipe restricted
 to the current user. RC state requires a private, user-owned directory.
 
+Use `agit rc project list` after signing in to find organization, project and membership IDs.
+Run `agit rc project sessions <project>` for session IDs, epochs and permissions. Use
+`agit rc project send <session> <epoch> <request-uuid> "Review this change"` to send input,
+or append `--request-access` to ask the owner for permission with that message. Reuse the
+request UUID for transport retries. Check `agit rc project events <session>` before resending.
+
+For an archived conversation, run `agit rc project resolve <agent-id> <session-id>`.
+Use `import` for an unassigned archive or `move` for an existing Hub session. Both require
+`--acknowledge-topic-invalidation`. Add `--share-with-project` to share history.
+Run `agit rc project --help` for invitation, reservation, publication and receipt commands.
+
 The global package wires skills, hooks and MCP from its install script. npm 12 and later
 skip an install script that has not been allowed, which is what `--allow-scripts` above is for;
 an organization policy (`strict-allow-scripts`, `ignore-scripts`) can block or skip it too. Under
