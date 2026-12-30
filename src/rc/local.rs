@@ -54,6 +54,9 @@ enum Action {
     Catalog,
     /// Access team projects through a fixed, authenticated Hub operation.
     TeamProject,
+    /// Forward a project-agent JSON request to the signed-in Hub.
+    #[command(after_help = "HTTP timeout: 40 seconds per request, including memory/ask.")]
+    ProjectAgent,
     /// Start the independent local owner daemon.
     Start {
         #[arg(long)]
@@ -105,18 +108,29 @@ enum Action {
 pub fn run(args: Args) -> crate::commands::CmdResult {
     super::select_local_authority();
     match args.action {
-        operation @ (Action::Catalog | Action::TeamProject) => {
+        operation @ (Action::Catalog | Action::TeamProject | Action::ProjectAgent) => {
             use std::io::Read;
-            let mut input = String::new();
-            std::io::stdin().take(65537).read_to_string(&mut input)?;
-            ensure!(input.len() <= 65536, "Hub request is too large");
-            let client = crate::hub::Client::from_env();
-            let result = if matches!(operation, Action::Catalog) {
-                let request = serde_json::from_str(&input)?;
-                client.catalog_read(request)
+            let read_input = || -> crate::Result<String> {
+                let mut input = String::new();
+                std::io::stdin().take(65537).read_to_string(&mut input)?;
+                ensure!(input.len() <= 65536, "Hub request is too large");
+                Ok(input)
+            };
+            let result = if matches!(operation, Action::ProjectAgent) {
+                read_input().and_then(|input| {
+                    crate::hub::Client::from_env_with_timeout(std::time::Duration::from_secs(40))
+                        .project_agent(&input)
+                })
             } else {
-                let request = serde_json::from_str(&input)?;
-                client.team_project(request)
+                let input = read_input()?;
+                let client = crate::hub::Client::from_env();
+                if matches!(operation, Action::Catalog) {
+                    let request = serde_json::from_str(&input)?;
+                    client.catalog_read(request)
+                } else {
+                    let request = serde_json::from_str(&input)?;
+                    client.team_project(request)
+                }
             };
             let result = match result {
                 Ok(value) => serde_json::json!({"ok":true,"value":value}),
