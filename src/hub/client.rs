@@ -11,6 +11,9 @@ use crate::infra::hub_authority::HubAuthority;
 use anyhow::Context;
 use std::time::{Duration, Instant};
 
+#[cfg(feature = "rc")]
+mod project_agent;
+
 /// Request configuration is local even when the caller expects a network operation.
 #[derive(Debug)]
 pub(crate) struct RequestConfiguration;
@@ -685,6 +688,17 @@ impl Client {
         F: Fn(Option<&str>) -> std::result::Result<ureq::http::Response<ureq::Body>, ureq::Error>,
         C: Fn(&ureq::http::Response<ureq::Body>) -> Result<()>,
     {
+        let resp = self.send_with_refresh(path, send)?;
+        if resp.status().is_success() {
+            check(&resp)?;
+        }
+        self.decode(resp, path)
+    }
+
+    fn send_with_refresh<F>(&self, path: &str, send: F) -> Result<ureq::http::Response<ureq::Body>>
+    where
+        F: Fn(Option<&str>) -> std::result::Result<ureq::http::Response<ureq::Body>, ureq::Error>,
+    {
         self.ensure_destination()?;
         let mut resp = {
             let t = self.token.borrow();
@@ -699,10 +713,7 @@ impl Client {
             resp = send(t.as_deref()).map_err(|e| self.explain(e, path))?;
         }
 
-        if resp.status().is_success() {
-            check(&resp)?;
-        }
-        self.decode(resp, path)
+        Ok(resp)
     }
 
     /// Turn the response into a result: a non-2xx becomes an [`ApiError`] carrying the
@@ -2177,7 +2188,7 @@ mod tests {
     /// lets `answer` decide the reply; collects the request text it saw, in order.
     /// `Connection: close` makes ureq reconnect for every request, so "the nth connection" is
     /// "the nth request".
-    fn fake_hub(
+    pub(super) fn fake_hub(
         n: usize,
         answer: impl Fn(&str) -> (u16, String) + Send + 'static,
     ) -> (String, std::thread::JoinHandle<Vec<String>>) {
