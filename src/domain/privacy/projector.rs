@@ -233,6 +233,31 @@ impl Outcome {
             protocol: None,
         }
     }
+
+    fn merge_status(
+        &mut self,
+        next_status: Status,
+        next_reason: Option<Reason>,
+        next_protocol: Option<ProtocolCause>,
+    ) {
+        if next_status == Status::Complete {
+            return;
+        }
+        let was_partial = self.status != Status::Complete;
+        self.status = Status::Partial;
+        // `Reason::UnheldPlaceholders` applies only when every partial sub-outcome was
+        // unheld-only; any harder or unspecified failure overrides it.
+        self.reason = match (was_partial, self.reason, next_reason) {
+            (false, _, reason) => reason,
+            (true, Some(Reason::UnheldPlaceholders), Some(Reason::UnheldPlaceholders)) => {
+                Some(Reason::UnheldPlaceholders)
+            }
+            (true, Some(Reason::UnheldPlaceholders), other) => other,
+            (true, None, Some(Reason::UnheldPlaceholders)) => None,
+            (true, current, next) => current.or(next),
+        };
+        self.protocol = self.protocol.or(next_protocol);
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -468,11 +493,7 @@ fn with_spans(mut outcome: Outcome, carried: Option<Outcome>) -> Outcome {
     if let Some(carried) = carried {
         outcome.replacements += carried.replacements;
         outcome.unresolved += carried.unresolved;
-        if carried.status != Status::Complete {
-            outcome.status = Status::Partial;
-            outcome.reason = outcome.reason.or(carried.reason);
-            outcome.protocol = outcome.protocol.or(carried.protocol);
-        }
+        outcome.merge_status(carried.status, carried.reason, carried.protocol);
     }
     outcome
 }
@@ -865,11 +886,7 @@ impl Projector {
             }
             outcome.replacements += next.replacements;
             outcome.unresolved += next.unresolved;
-            if next.status != Status::Complete {
-                outcome.status = Status::Partial;
-                outcome.reason = outcome.reason.or(next.reason);
-                outcome.protocol = outcome.protocol.or(next.protocol);
-            }
+            outcome.merge_status(next.status, next.reason, next.protocol);
         }
         outcome
     }
@@ -1055,11 +1072,7 @@ impl Projector {
                 };
                 outcome.replacements += next.replacements;
                 outcome.unresolved += next.unresolved;
-                if next.status != Status::Complete {
-                    outcome.status = Status::Partial;
-                    outcome.reason = outcome.reason.or(next.reason);
-                    outcome.protocol = outcome.protocol.or(next.protocol);
-                }
+                outcome.merge_status(next.status, next.reason, next.protocol);
                 if let Some(field) = value.pointer_mut(pointer) {
                     retained.push((pointer.as_str(), Value::String(next.content)));
                     *field = Value::Null;
@@ -1081,11 +1094,7 @@ impl Projector {
                 let next = self.hydrate_carrier(&text);
                 outcome.replacements += next.replacements;
                 outcome.unresolved += next.unresolved;
-                if next.status != Status::Complete {
-                    outcome.status = Status::Partial;
-                    outcome.reason = outcome.reason.or(next.reason);
-                    outcome.protocol = outcome.protocol.or(next.protocol);
-                }
+                outcome.merge_status(next.status, next.reason, next.protocol);
                 text = next.content;
                 if let Some(field) = value.pointer_mut(pointer) {
                     *field = Value::String(text.clone());
@@ -1121,11 +1130,7 @@ impl Projector {
                 let next = self.protect_batch(&text, batch);
                 outcome.replacements += next.replacements;
                 outcome.unresolved += next.unresolved;
-                if next.status != Status::Complete {
-                    outcome.status = Status::Partial;
-                    outcome.reason = outcome.reason.or(next.reason);
-                    outcome.protocol = outcome.protocol.or(next.protocol);
-                }
+                outcome.merge_status(next.status, next.reason, next.protocol);
                 if let Some(field) = value.pointer_mut(pointer) {
                     *field = Value::String(next.content);
                     retained.push((pointer.as_str(), field.take()));
@@ -1506,11 +1511,7 @@ impl Projector {
                 for (name, next) in changes {
                     outcome.replacements += next.replacements;
                     outcome.unresolved += next.unresolved;
-                    if next.status != Status::Complete {
-                        outcome.status = Status::Partial;
-                        outcome.reason = outcome.reason.or(next.reason);
-                        outcome.protocol = outcome.protocol.or(next.protocol);
-                    }
+                    outcome.merge_status(next.status, next.reason, next.protocol);
                     if name != next.content {
                         renamed.push((next.content, values.remove(&name).unwrap()));
                     }
@@ -1647,11 +1648,7 @@ impl Projector {
                 *text = next.content;
                 outcome.replacements += next.replacements;
                 outcome.unresolved += next.unresolved;
-                if next.status != Status::Complete {
-                    outcome.status = Status::Partial;
-                    outcome.reason = outcome.reason.or(next.reason);
-                    outcome.protocol = outcome.protocol.or(next.protocol);
-                }
+                outcome.merge_status(next.status, next.reason, next.protocol);
             }
             Value::Array(values) => {
                 for value in values {
@@ -1757,11 +1754,7 @@ impl Projector {
             outcome.content.push_str(&next.content);
             outcome.replacements += next.replacements;
             outcome.unresolved += next.unresolved;
-            if next.status != Status::Complete {
-                outcome.status = Status::Partial;
-                outcome.reason = outcome.reason.or(next.reason);
-                outcome.protocol = outcome.protocol.or(next.protocol);
-            }
+            outcome.merge_status(next.status, next.reason, next.protocol);
         }
         outcome.content.push_str(&text[cursor..]);
         Some(outcome)
@@ -2053,7 +2046,7 @@ impl Projector {
         while whole_token(&outcome.content) {
             if !seen.insert(outcome.content.clone()) {
                 outcome.unresolved += 1;
-                outcome.status = Status::Partial;
+                outcome.merge_status(Status::Partial, None, None);
                 break;
             }
             let next = self.hydrate(&outcome.content);
@@ -2061,11 +2054,7 @@ impl Projector {
             outcome.content = next.content;
             outcome.replacements += next.replacements;
             outcome.unresolved += next.unresolved;
-            if next.status != Status::Complete {
-                outcome.status = Status::Partial;
-                outcome.reason = outcome.reason.or(next.reason);
-                outcome.protocol = outcome.protocol.or(next.protocol);
-            }
+            outcome.merge_status(next.status, next.reason, next.protocol);
             if !progress {
                 break;
             }
@@ -2101,10 +2090,16 @@ impl Projector {
                     };
                     self.hydration_growth.set(Some(available));
                     true
+                } else if outcome.content.len() + start - cursor
+                    + record.original.len()
+                    + text.len()
+                    - end
+                    <= MAX_UNIT_BYTES
+                {
+                    true
                 } else {
-                    outcome.content.len() + start - cursor + record.original.len() + text.len()
-                        - end
-                        <= MAX_UNIT_BYTES
+                    outcome.reason = Some(Reason::Oversize);
+                    false
                 }
             });
             if let Some(record) = record {
@@ -2612,6 +2607,62 @@ mod tests {
         projector.missing = Some(Reason::LegacyRules);
         let partial = projector.transform(&text, Mode::HydrateText);
         assert_eq!(partial.reason, Some(Reason::LegacyRules));
+    }
+
+    #[test]
+    fn unheld_placeholders_yields_to_held_oversize_across_fields_and_lines() {
+        let root = tempfile::tempdir().unwrap();
+        let value = "otter-quay-ledger-heron-meadow-5512-cedar-branch-petal-river-0042";
+        let mut projector = Projector {
+            store: Store::open(&root.path().join("privacy"), None).unwrap(),
+            dictionary: Dictionary::default(),
+            policy: Snapshot::compile(
+                &[super::super::policy::Literal {
+                    value,
+                    source: Source::RepositoryUser,
+                }],
+                &[],
+                false,
+            )
+            .unwrap(),
+            key: None,
+            complete: true,
+            missing: None,
+            hydration_growth: Default::default(),
+        };
+        let own = projector.transform(value, Mode::ProtectText);
+        let foreign =
+            crate::domain::privacy::detector::placeholder::typed_token("secret", "credential")
+                .unwrap();
+
+        // Across JSONL lines: foreign first, held oversize second -> must report Oversize.
+        let lines = format!(
+            "{}\n{}\n",
+            json!({"type": "user", "message": {"role": "user", "content": foreign}}),
+            json!({"type": "user", "message": {"role": "user", "content": own.content}}),
+        );
+        projector.hydration_growth.set(Some(0));
+        let restored = projector.transform(&lines, Mode::HydrateJsonl);
+        assert!(restored.status == Status::Partial);
+        assert_eq!(restored.reason, Some(Reason::Oversize));
+
+        // Reverse order: held oversize first, foreign second -> must stay Oversize.
+        let reversed = format!(
+            "{}\n{}\n",
+            json!({"type": "user", "message": {"role": "user", "content": own.content}}),
+            json!({"type": "user", "message": {"role": "user", "content": foreign}}),
+        );
+        let restored_reversed = projector.transform(&reversed, Mode::HydrateJsonl);
+        assert!(restored_reversed.status == Status::Partial);
+        assert_eq!(restored_reversed.reason, Some(Reason::Oversize));
+        projector.hydration_growth.set(None);
+
+        // When only unheld placeholders remain across multiple lines, reason stays UnheldPlaceholders.
+        let restored_ok = projector.transform(&lines, Mode::HydrateJsonl);
+        assert!(restored_ok.status == Status::Partial);
+        assert_eq!(restored_ok.reason, Some(Reason::UnheldPlaceholders));
+        assert!(restored_ok.content.contains(value));
+        assert!(restored_ok.content.contains(&foreign));
     }
 
     /// A blocked scalar cannot be persisted using string-only placeholders. Native controls

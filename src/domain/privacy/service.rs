@@ -388,16 +388,22 @@ pub(crate) struct PublicationHydrator {
     process: Process,
     repo: std::path::PathBuf,
     started: Instant,
+    retain_private: bool,
 }
 
 impl PublicationHydrator {
-    pub fn new(repo: &Path, preserve_protocol_ids: bool) -> crate::Result<Self> {
+    pub fn new(
+        repo: &Path,
+        preserve_protocol_ids: bool,
+        retain_private: bool,
+    ) -> crate::Result<Self> {
         let mut session = Self {
             process: Process::start()?,
             repo: repo.to_owned(),
             started: Instant::now(),
+            retain_private,
         };
-        let frozen = session.request(
+        let frozen = session.control_request(
             if preserve_protocol_ids {
                 "true"
             } else {
@@ -412,7 +418,7 @@ impl PublicationHydrator {
         Ok(session)
     }
 
-    fn request(&mut self, text: &str, mode: Mode) -> crate::Result<Outcome> {
+    fn request_raw(&mut self, text: &str, mode: Mode) -> crate::Result<Outcome> {
         let remaining = Duration::from_secs(120)
             .saturating_sub(self.started.elapsed())
             .min(Duration::from_secs(25));
@@ -420,11 +426,14 @@ impl PublicationHydrator {
             !remaining.is_zero(),
             "publication hydration timed out; retry before publishing"
         );
-        let outcome = self
-            .process
+        self.process
             .request(Some(&self.repo), "", text, mode, remaining)
             .map_err(anyhow::Error::new)
-            .context("publication hydration failed; restore the source dictionary or retry before publishing")?;
+            .context("publication hydration failed; restore the source dictionary or retry before publishing")
+    }
+
+    fn control_request(&mut self, text: &str, mode: Mode) -> crate::Result<Outcome> {
+        let outcome = self.request_raw(text, mode)?;
         ensure!(
             outcome.status == Status::Complete && outcome.unresolved == 0,
             "publication hydration is incomplete; restore the source dictionary or unlock the original publication"
@@ -432,19 +441,42 @@ impl PublicationHydrator {
         Ok(outcome)
     }
 
+    fn ensure_hydrated(&self, outcome: &Outcome, large_event: bool) -> crate::Result<()> {
+        if outcome.status == Status::Complete && outcome.unresolved == 0 {
+            return Ok(());
+        }
+        // Plain delivery publishes only projected output and never seals a private original
+        // envelope, so placeholders never held by this device's complete dictionary stay literal.
+        if !self.retain_private
+            && outcome.status == Status::Partial
+            && outcome.reason == Some(Reason::UnheldPlaceholders)
+        {
+            return Ok(());
+        }
+        if outcome.reason == Some(Reason::UnheldPlaceholders) {
+            anyhow::bail!(
+                "publication hydration is incomplete ({}); snapshot contains placeholders not held by this device's dictionary (quoted foreign placeholders or unsynced records); restore the source dictionary or unlock the original publication",
+                reason_name(outcome.reason)
+            );
+        }
+        if large_event {
+            anyhow::bail!(
+                "publication hydration is incomplete ({}); restore the source dictionary or review the input limits",
+                reason_name(outcome.reason)
+            );
+        }
+        if outcome.reason.is_some() {
+            anyhow::bail!(
+                "publication hydration is incomplete ({}); restore the source dictionary or unlock the original publication",
+                reason_name(outcome.reason)
+            );
+        }
+        anyhow::bail!(
+            "publication hydration is incomplete; restore the source dictionary or unlock the original publication"
+        );
+    }
+
     pub fn jsonl(&mut self, text: &str) -> crate::Result<Zeroizing<String>> {
-        self.jsonl_with_limit(text, true)
-    }
-
-    pub(crate) fn jsonl_for_delivery(&mut self, text: &str) -> crate::Result<Zeroizing<String>> {
-        self.jsonl_with_limit(text, false)
-    }
-
-    fn jsonl_with_limit(
-        &mut self,
-        text: &str,
-        retain_private: bool,
-    ) -> crate::Result<Zeroizing<String>> {
         let mut output = Zeroizing::new(String::new());
         let operation = uuid::Uuid::new_v4().to_string();
         let mut cursor = 0;
@@ -472,7 +504,7 @@ impl PublicationHydrator {
                     &operation,
                     &text[cursor..end],
                     Mode::HydrateFrozenJsonl,
-                    (if retain_private {
+                    (if self.retain_private {
                         crate::domain::privacy_envelope::MAX_PRIVATE_BYTES
                     } else {
                         crate::domain::storage::MAX_MATERIALIZED_BYTES
@@ -481,21 +513,19 @@ impl PublicationHydrator {
                     &remaining,
                 )
                 .map_err(anyhow::Error::new)?;
-                ensure!(
-                    outcome.status == Status::Complete && outcome.unresolved == 0,
-                    "publication hydration is incomplete ({}); restore the source dictionary or review the input limits",
-                    reason_name(outcome.reason)
-                );
+                self.ensure_hydrated(&outcome, true)?;
                 outcome
             } else {
-                self.request(&text[cursor..end], Mode::HydrateFrozenJsonl)?
+                let outcome = self.request_raw(&text[cursor..end], Mode::HydrateFrozenJsonl)?;
+                self.ensure_hydrated(&outcome, false)?;
+                outcome
             };
             validate(&text[cursor..end], &outcome, Mode::HydrateJsonl)?;
             let size = output
                 .len()
                 .checked_add(outcome.content.len())
                 .context("publication hydration size overflow")?;
-            if retain_private {
+            if self.retain_private {
                 crate::domain::privacy_layer::PrivateLayer::check_session_size(size, 0)?;
             } else {
                 ensure!(
@@ -525,7 +555,7 @@ impl PublicationHydrator {
     }
 
     pub fn used_values(&mut self) -> crate::Result<std::collections::BTreeSet<String>> {
-        let values = Zeroizing::new(self.request("", Mode::HydrationValues)?.content);
+        let values = Zeroizing::new(self.control_request("", Mode::HydrationValues)?.content);
         Ok(serde_json::from_str(&values)?)
     }
 }
