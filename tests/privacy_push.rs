@@ -17082,3 +17082,185 @@ fn a_drop_waiting_for_a_folder_holds_no_branch_lock() {
     assert!(status.success(), "{said}");
     assert!(!lab.link(SESSION).exists(), "{said}");
 }
+
+#[test]
+fn cross_hub_delivery_keeps_unheld_foreign_placeholders_while_reprojecting_held_secrets() {
+    use agit::domain::privacy::{
+        detector::placeholder,
+        dictionary::{Label, Origin, Record},
+        keys,
+        storage::Store,
+    };
+    use agit::domain::session_privacy::AccountIdentity;
+
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path().join("agit");
+    startup_cache::seed(&home);
+    let source_root = temp.path().join("source");
+    let target_root = temp.path().join("target");
+    let source = Hub::start(&source_root, [35; 32]);
+    let target = Hub::start(&target_root, [36; 32]);
+    for hub in [&source, &target] {
+        save_at(
+            &home
+                .join("credentials")
+                .join(format!("{}.json", config::hub_host_key(&hub.base).unwrap())),
+            &HubCredential {
+                account_id: Some("account-1".into()),
+                username: "alice".into(),
+                email: None,
+                hub: Some(hub.base.clone()),
+                access_token: "synthetic-access".into(),
+                refresh_token: "synthetic-refresh".into(),
+                access_expires_at: "2099-01-01T00:00:00Z".into(),
+                refresh_expires_at: "2099-01-01T00:00:00Z".into(),
+            },
+        )
+        .unwrap();
+    }
+    let run = |hub: &Hub, args: &[&str]| {
+        let environment = git_command(temp.path());
+        let mut command = Command::new(env!("CARGO_BIN_EXE_agit"));
+        command.env_clear_local();
+        for (name, value) in environment.get_envs() {
+            if let Some(value) = value {
+                command.env(name, value);
+            }
+        }
+        command
+            .current_dir(temp.path())
+            .env("AGIT_HOME", &home)
+            .env("CODEX_HOME", home.join("codex"))
+            .env("CLAUDE_CONFIG_DIR", home.join("claude"))
+            .env("AGIT_HUB_URL", &hub.base)
+            .env("CI", "1")
+            .env("AGIT_TUI", "0")
+            .env("AGIT_USE_SYSTEM_GIT", "1")
+            .env(
+                "AGIT_SECRETS_KEYSTORE",
+                if cfg!(unix) { "file" } else { "os" },
+            )
+            .stdin(Stdio::null())
+            .args(args)
+            .output()
+            .unwrap()
+    };
+
+    let repo = Repo::init(&home.join("repos/alice/app")).unwrap();
+    for (key, value) in [
+        ("http.userAgent", TRANSPORT_USER_AGENT),
+        ("user.name", "Source Writer"),
+        ("user.email", "source@example.invalid"),
+        ("commit.gpgsign", "false"),
+    ] {
+        repo.git(&["config", key, value]).unwrap();
+    }
+    meta::write(repo.root(), &meta::Meta::new_file_line()).unwrap();
+    repo.add_all().unwrap();
+    repo.commit("File line").unwrap();
+    repo.git(&["checkout", "-b", "work"]).unwrap();
+
+    // Seed a locally held secret in the target account's dictionary AND in the source account's
+    // dictionary, plus create an unheld foreign placeholder literal that neither dictionary holds.
+    let secret = "AKIA2E7YQXK4NMZ5VJ3T";
+    let mut held_token = String::new();
+    for hub in [&source, &target] {
+        let owner = keys::owner(&hub.base, "account-1").unwrap();
+        let mut dictionary = Store::open(
+            &keys::owner_directory(&home.join("privacy"), &owner).join("dictionary"),
+            Some(owner),
+        )
+        .unwrap();
+        let record = if held_token.is_empty() {
+            let record = Record::new(
+                &dictionary.dictionary_id,
+                secret,
+                Origin::RepositoryUser,
+                Label::secret("explicit-block"),
+            )
+            .unwrap();
+            held_token = record.token.clone();
+            record
+        } else {
+            Record {
+                token: held_token.clone(),
+                original: secret.into(),
+                origins: std::collections::BTreeSet::from([Origin::RepositoryUser]),
+            }
+        };
+        dictionary
+            .append(std::slice::from_ref(&record), None)
+            .unwrap();
+    }
+    let foreign = placeholder::typed_token("secret", "credential").unwrap();
+
+    let mut metadata = meta::Meta::new(
+        format!("agit-{}", "d".repeat(40)),
+        "claude-code".into(),
+        "/work".into(),
+    );
+    metadata.session_privacy = None;
+    metadata.committer_account = Some(AccountIdentity::new(&source.base, "account-1").unwrap());
+    let save = |metadata: &meta::Meta, contents: &[&str], message: &str| {
+        let log = transcript::wrap_lines(
+            &contents
+                .iter()
+                .map(|content| {
+                    format!(
+                        "{}\n",
+                        json!({"type":"user","message":{"role":"user","content":content}})
+                    )
+                })
+                .collect::<String>(),
+            "claude-code",
+            &metadata.session,
+        );
+        write_snapshot(repo.root(), &log, &log).unwrap();
+        meta::write(repo.root(), metadata).unwrap();
+        repo.add_all().unwrap();
+        assert!(repo.commit(message).unwrap());
+    };
+
+    // Initial cross-Hub delivery succeeds with a locally held secret.
+    save(&metadata, &[&format!("token {held_token}")], "Turn 1");
+    assert_success(&run(
+        &source,
+        &["--yes", "push", "alice/app@work", "--to-hub", &target.base],
+    ));
+
+    // Subsequent ordinary push on the delivered checkout quotes an unheld foreign placeholder
+    // alongside the locally held secret (and also in metadata title).
+    metadata.committer_account = Some(AccountIdentity::new(&target.base, "account-1").unwrap());
+    metadata.turn = Some(2);
+    metadata.title = Some(format!("Investigating {foreign}"));
+    save(
+        &metadata,
+        &[
+            &format!("token {held_token}"),
+            &format!("quoted foreign placeholder {foreign} alongside {held_token}"),
+        ],
+        "Turn 2",
+    );
+    assert_success(&run(&target, &["--yes", "push", "alice/app@work"]));
+
+    let remote = target_root.join("alice/app.git");
+    let published = git(&remote, &["rev-parse", "refs/heads/work"]);
+    let public_log = storage::materialize_at(&remote, &published, meta::LOG_FILE).unwrap();
+    assert!(
+        public_log.contains(&foreign),
+        "unheld foreign placeholder literal should stay verbatim: {public_log}"
+    );
+    assert!(
+        !public_log.contains(secret),
+        "locally held secret must stay protected after delivery re-projection: {public_log}"
+    );
+    let published_meta: serde_json::Value = serde_json::from_str(&git(
+        &remote,
+        &["show", &format!("{published}:session/meta.json")],
+    ))
+    .unwrap();
+    assert_eq!(
+        published_meta["title"].as_str(),
+        Some(format!("Investigating {foreign}").as_str())
+    );
+}

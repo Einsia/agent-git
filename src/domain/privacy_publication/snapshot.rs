@@ -52,12 +52,9 @@ impl PublicationSnapshot {
             let preserve_protocol_ids = records
                 .iter()
                 .any(|record| projector::has_wrapped_carrier(&record.content));
-            let mut hydration = PublicationHydrator::new(repo.root(), preserve_protocol_ids)?;
-            let hydrated = if retain_private {
-                hydration.jsonl(&native)?
-            } else {
-                hydration.jsonl_for_delivery(&native)?
-            };
+            let mut hydration =
+                PublicationHydrator::new(repo.root(), preserve_protocol_ids, retain_private)?;
+            let hydrated = hydration.jsonl(&native)?;
             hydration.metadata(&mut metadata)?;
             (hydrated, hydration.used_values()?)
         } else {
