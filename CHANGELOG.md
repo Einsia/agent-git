@@ -8,6 +8,19 @@ its [GitHub Release](https://github.com/Einsia/agent-git/releases), and the
 
 ## [Unreleased]
 
+## [0.2.101] - 2026-12-30
+
+### Added
+
+- Desktop can use `agit rc local project-agent` to send project-agent requests
+  to the Hub with your existing CLI sign-in.
+
+### Fixed
+
+- Plain cross-Hub delivery now preserves privacy placeholders from other
+  accounts or devices instead of blocking the push when their original values
+  are unavailable locally.
+
 ## [0.2.100] - 2026-12-29
 
 ### Added
