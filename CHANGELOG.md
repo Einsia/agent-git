@@ -8,6 +8,14 @@ its [GitHub Release](https://github.com/Einsia/agent-git/releases), and the
 
 ## [Unreleased]
 
+## [0.2.102] - 2026-12-31
+
+### Fixed
+
+- Codex prompts now include response annotations alongside typed requests.
+  When the request is empty, annotations or selected text still count as a
+  user prompt.
+
 ## [0.2.101] - 2026-12-30
 
 ### Added
