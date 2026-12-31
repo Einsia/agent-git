@@ -1908,11 +1908,11 @@ pub(crate) fn classify_message(role: &str, text: String) -> (EventKind, String) 
         // content.
         return (EventKind::Other, text);
     }
-    let inner = wrapped_human_request(&text).map(str::to_string);
+    let inner = wrapped_human_request(&text);
     match inner {
         // The wrapper holds text a human typed → that text is the prompt; the list around it is
         // runtime-generated.
-        Some(inner) if !is_only_attachments(&inner) => (EventKind::UserPrompt, inner),
+        Some(inner) if !inner.is_empty() => (EventKind::UserPrompt, inner),
         // The wrapper holds only attachments (the user dropped an image and typed nothing) →
         // there is no prompt.
         Some(_) => (EventKind::Other, text),
@@ -1921,8 +1921,7 @@ pub(crate) fn classify_message(role: &str, text: String) -> (EventKind, String) 
     }
 }
 
-/// Codex wraps an attachment list / selected text / annotations **in front of** what the human
-/// actually typed, separated by a fixed marker line. Returns the span after that marker line.
+/// Extract the human prompt, returning an empty string for context or attachments alone.
 ///
 /// # Why peel and not classify the whole message as an injection
 ///
@@ -1940,7 +1939,7 @@ pub(crate) fn classify_message(role: &str, text: String) -> (EventKind, String) 
 /// With no marker line it returns `None` and the caller falls back to the prefix table —
 /// `# Files mentioned by the user:` is still in that table, and then the message really is
 /// nothing but the list.
-fn wrapped_human_request(text: &str) -> Option<&str> {
+pub fn wrapped_human_request(text: &str) -> Option<String> {
     /// The wrappers. All appear in real transcripts; each opens with a list or a selection and
     /// ends with the human's request.
     const WRAPPERS: &[&str] = &[
@@ -1973,11 +1972,77 @@ fn wrapped_human_request(text: &str) -> Option<&str> {
     }
     // The request starts at the earliest marker line, which leaves the longest tail: a marker
     // further down is text the person wrote.
-    REQUEST_MARKS
+    let tail = REQUEST_MARKS
         .iter()
         .filter_map(|mark| after_marker_line(s, mark))
-        .max_by_key(|tail| tail.len())
-        .map(str::trim)
+        .max_by_key(|tail| tail.len())?;
+    let header = &s[..s.len() - tail.len()];
+    let header = header.rsplit_once('\n')?.0;
+    let mut parts = if header.starts_with("# Response annotations:") {
+        wrapped_fields(header, "response-annotations", "annotation")
+    } else {
+        Vec::new()
+    };
+    if !is_only_attachments(tail) {
+        parts.push(tail.trim().to_owned());
+    }
+    if parts.is_empty()
+        && let Some(selected) = header.strip_prefix("# Selected text:")
+    {
+        let selected = selected.trim();
+        if selected.starts_with("<selected-text>") {
+            parts = wrapped_fields(selected, "selected-text", "text");
+        } else {
+            parts.extend(
+                selected
+                    .lines()
+                    .filter(|line| {
+                        !line
+                            .trim()
+                            .strip_prefix("## Selection ")
+                            .is_some_and(|n| n.parse::<u32>().is_ok())
+                    })
+                    .map(str::to_owned),
+            );
+        }
+    }
+    Some(parts.join("\n").trim().to_owned())
+}
+
+/// The quoted reply in an annotation is context, never a fallback for an empty note.
+fn wrapped_fields(header: &str, tag: &str, field: &str) -> Vec<String> {
+    let mut parts = Vec::new();
+    let open = format!("<{tag}>");
+    let end = format!("</{tag}>");
+    let mut rest = header;
+    while let Some((_, block)) = rest.split_once(&open) {
+        // Tags inside JSON strings belong to the quote, not the wrapper.
+        let mut stream = serde_json::Deserializer::from_str(block).into_iter::<serde_json::Value>();
+        let Some(Ok(value)) = stream.next() else {
+            break;
+        };
+        let Some(next) = block[stream.byte_offset()..]
+            .trim_start()
+            .strip_prefix(&end)
+        else {
+            break;
+        };
+        rest = next;
+        let items = value
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or(std::slice::from_ref(&value));
+        for item in items {
+            if let Some(text) = item[field]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                parts.push(text.to_owned());
+            }
+        }
+    }
+    parts
 }
 
 /// The text after `mark` where `mark` opens a line.
@@ -3758,6 +3823,42 @@ mod tests {
         );
     }
 
+    #[test]
+    fn wrapped_prompt_keeps_annotations_and_explicit_selections_but_not_ambient_context() {
+        let notes = "# Response annotations:\n<response-annotations>\n[{\"text\":\"quoted </response-annotations>\",\"annotation\":\"Why?\"}]\n</response-annotations>";
+        let mut records =
+            vec![r#"{"type":"session_meta","payload":{"id":"s","cwd":"/r"}}"#.to_owned()];
+        for (header, tail) in [
+            (notes, ""),
+            ("# Selected text:\n## Selection 1\nselected words", ""),
+            (
+                "# Selected text:\n<selected-text>{\"text\":\"fragment\"}</selected-text>",
+                "",
+            ),
+            (notes, "Explain."),
+            ("# Files mentioned by the user:", "<image>pic</image>"),
+            ("# Context from my IDE setup:\n## Active file: file", ""),
+        ] {
+            records.push(serde_json::json!({"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":format!("{header}\n## My request:\n{tail}")}]}}).to_string());
+        }
+        let session = Codex.parse(&records.join("\n")).unwrap();
+        assert_eq!(session.gist(80).as_deref(), Some("Why?"));
+        let prompts: Vec<_> = session
+            .events
+            .iter()
+            .filter(|e| e.kind == EventKind::UserPrompt)
+            .filter_map(|e| e.text.as_deref())
+            .collect();
+        assert_eq!(
+            prompts,
+            ["Why?", "selected words", "fragment", "Why?\nExplain."]
+        );
+        assert_eq!(
+            crate::domain::turn::groups_of(&session).len(),
+            prompts.len()
+        );
+    }
+
     /// The Codex app writes the state of its in-app browser ahead of every request and marks the
     /// request with `## My request:`. Peeled, the gist is what the person asked; unpeeled, every
     /// turn of a session with the browser open is titled by the same block. A marker line inside
@@ -3777,7 +3878,7 @@ mod tests {
             wrapped_human_request(
                 "<in-app-browser-context>\n- one tab\n</in-app-browser-context>\n\n## My request:\nExplain this IDE template:\n## My request for Codex:"
             ),
-            Some("Explain this IDE template:\n## My request for Codex:")
+            Some("Explain this IDE template:\n## My request for Codex:".into())
         );
     }
 
